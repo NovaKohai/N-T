@@ -7,7 +7,7 @@
       <Setter Property="Margin" Value="1,1,2,1"/>
       <Setter Property="Padding" Value="6,4,6,4"/>
       <Setter Property="MinHeight" Value="58"/>
-      <Setter Property="MinWidth" Value="62"/>
+      <Setter Property="MinWidth" Value="68"/>
       <Setter Property="HorizontalContentAlignment" Value="Center"/>
       <Setter Property="VerticalContentAlignment" Value="Center"/>
       <Setter Property="FontSize" Value="11.5"/>
@@ -20,9 +20,11 @@
               <Border x:Name="Chrome" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{DynamicResource ControlRadius}"/>
               <Border x:Name="HoverOverlay" Background="{DynamicResource SurfaceHoverBrush}" CornerRadius="{DynamicResource ControlRadius}" Opacity="0" IsHitTestVisible="False"/>
               <StackPanel Orientation="Vertical" Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center">
-                <Grid x:Name="GlyphContainer" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,0,0,3">
-                  <Path x:Name="Glyph" Data="{Binding Path=(local:Ui.Icon), RelativeSource={RelativeSource TemplatedParent}}" Stroke="{DynamicResource InkBrush}" Fill="Transparent" StrokeThickness="2.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Width="36" Height="36" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" SnapsToDevicePixels="False"/>
-                </Grid>
+                <Viewbox x:Name="GlyphContainer" Width="36" Height="36" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,0,0,3">
+                  <Canvas Width="32" Height="32">
+                    <Path x:Name="Glyph" Data="{Binding Path=(local:Ui.Icon), RelativeSource={RelativeSource TemplatedParent}}" Stroke="{DynamicResource InkBrush}" Fill="Transparent" StrokeThickness="2.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Stretch="None" SnapsToDevicePixels="False"/>
+                  </Canvas>
+                </Viewbox>
                 <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True">
                   <ContentPresenter.Resources>
                     <Style TargetType="TextBlock">
@@ -183,17 +185,17 @@
         <Button x:Name="ResumeButton" Content="Resume" Click="Resume_Click" Style="{StaticResource Command}" local:Ui.Icon="{StaticResource IconResumeCircle}" AutomationProperties.Name="Resume" ToolTip="Resume the selected download"/>
         <Button x:Name="StopButton" Content="Stop" Click="Stop_Click" Style="{StaticResource Command}" local:Ui.Icon="{StaticResource IconStopCircle}" AutomationProperties.Name="Stop" ToolTip="Pause the selected download; it can be resumed later"/>
         <Button x:Name="TopStopAllButton" Content="Stop All" Click="PauseAll_Click" Style="{StaticResource Command}" IsEnabled="{Binding IsEnabled, ElementName=PauseAllButton}" local:Ui.Icon="{StaticResource IconStopAllHand}" AutomationProperties.Name="Stop All" ToolTip="Pause every active, queued and scheduled download"/>
-        <Button x:Name="RemoveButton" Content="Delete" Click="Remove_Click" Style="{StaticResource Command}" local:Ui.Icon="{StaticResource IconDeleteTrash}" AutomationProperties.Name="Remove" ToolTip="Remove the selected download (Delete)"/>
-        <Button x:Name="TopRemoveCompletedButton" Content="Delete Co..." Click="RemoveCompleted_Click" Style="{StaticResource Command}" local:Ui.Icon="{StaticResource IconDeleteCompletedTrash}" AutomationProperties.Name="Delete Completed" ToolTip="Remove finished downloads from the list"/>
+        <Button x:Name="RemoveButton" Content="Delete" Click="Remove_Click" Style="{StaticResource Command}" local:Ui.Icon="{StaticResource IconDeleteTrash}" AutomationProperties.Name="Delete" ToolTip="Remove the selected download (Delete)"/>
+        <Button x:Name="TopRemoveCompletedButton" Content="Clear Done" Click="RemoveCompleted_Click" Style="{StaticResource Command}" local:Ui.Icon="{StaticResource IconDeleteCompletedTrash}" AutomationProperties.Name="Clear Done" ToolTip="Remove finished downloads from the list"/>
         <Border Style="{StaticResource CommandSeparator}"/>
         <Button x:Name="Options" Content="Options" Click="Settings_Click" Style="{StaticResource Command}" local:Ui.Icon="{StaticResource IconGearClassic}" AutomationProperties.Name="Options" ToolTip="Application options and settings"/>
         <Button x:Name="ScheduleButton" Content="Scheduler" Click="Schedule_Click" Style="{StaticResource Command}" local:Ui.Icon="{StaticResource IconSchedulerClock}" AutomationProperties.Name="Scheduler" ToolTip="Schedule the selected download for later"/>
         <Border Style="{StaticResource CommandSeparator}"/>
-        <Button x:Name="StartQueueButton" Content="Start Qu..." Click="StartQueue_Click" Style="{StaticResource Command}" local:Ui.Icon="{StaticResource IconQueueStartClassic}" AutomationProperties.Name="Start queue" ToolTip="Start downloading queued items"/>
-        <Button x:Name="StopQueueButton" Content="Stop Qu..." Click="StopQueue_Click" Style="{StaticResource Command}" local:Ui.Icon="{StaticResource IconQueueStopClassic}" AutomationProperties.Name="Stop queue" ToolTip="Stop the queue and pause its active downloads"/>
+        <Button x:Name="StartQueueButton" Content="Start Q" Click="StartQueue_Click" Style="{StaticResource Command}" local:Ui.Icon="{StaticResource IconQueueStartClassic}" AutomationProperties.Name="Start Queue" ToolTip="Start downloading queued items"/>
+        <Button x:Name="StopQueueButton" Content="Stop Q" Click="StopQueue_Click" Style="{StaticResource Command}" local:Ui.Icon="{StaticResource IconQueueStopClassic}" AutomationProperties.Name="Stop Queue" ToolTip="Stop the queue and pause its active downloads"/>
         <Border Style="{StaticResource CommandSeparator}"/>
         <Button x:Name="GrabberButton" Content="Grabber" Click="Bulk_Click" Style="{StaticResource Command}" local:Ui.Icon="{StaticResource IconGrabberClassic}" AutomationProperties.Name="Grabber" ToolTip="Batch import / grab links"/>
-        <Button x:Name="TellFriendButton" Content="Tell a Friend" Click="About_Click" Style="{StaticResource Command}" local:Ui.Icon="{StaticResource IconThumbsUpClassic}" AutomationProperties.Name="Tell a Friend" ToolTip="About N&amp;T"/>
+        <Button x:Name="AddTorrentButton" Content="Torrent" Click="AddTorrentFile_Click" Style="{StaticResource Command}" local:Ui.Icon="{StaticResource IconTorrentMagnet}" AutomationProperties.Name="Add Torrent" ToolTip="Open a .torrent file or magnet link (Ctrl+T)"/>
       </WrapPanel>
     </Border>
     <Border DockPanel.Dock="Bottom" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="10,3,6,3">
@@ -221,7 +223,6 @@
           <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
             <Border Height="1" Background="{DynamicResource BorderBrush}" Margin="2,0,2,8"/>
             <TextBlock Text="WHOLE QUEUE" Style="{StaticResource SectionCaption}" Margin="10,0,0,6"/>
-            <Button x:Name="AddTorrentButton" Content="Add torrent…" Click="AddTorrentFile_Click" Style="{StaticResource SidebarCommand}" local:Ui.Icon="{StaticResource IconMagnet}" AutomationProperties.Name="Add torrent" ToolTip="Open and add a torrent file"/>
             <Button x:Name="BulkButton" Content="Import URLs…" Click="Bulk_Click" Style="{StaticResource SidebarCommand}" local:Ui.Icon="{StaticResource IconList}" AutomationProperties.Name="Import URLs" ToolTip="Add many links at once, one per line"/>
             <Button x:Name="ResumeAllButton" Content="Resume all paused" Click="ResumeAll_Click" Style="{StaticResource SidebarCommand}" local:Ui.Icon="{StaticResource IconPlay}" AutomationProperties.Name="Resume all paused" ToolTip="Resume every paused download"/>
             <Button x:Name="PauseAllButton" Content="Stop all" Click="PauseAll_Click" Style="{StaticResource SidebarCommand}" local:Ui.Icon="{StaticResource IconPause}" AutomationProperties.Name="Stop all" ToolTip="Pause every active, queued and scheduled download"/>

@@ -52,8 +52,9 @@ public partial class App : Application
     private ITorrentFeature? _torrentFeature;
     private TorrentController? _torrents;
     [DllImport("user32.dll")] private static extern bool AllowSetForegroundWindow(int processId);
-    // NDM_STATE_DIR relocates all state and gives that instance its own singleton mutex and pipe, so isolated runs never touch a live queue.
-    private static readonly string? StateOverride = Environment.GetEnvironmentVariable("NDM_STATE_DIR") is { Length: > 0 } v ? Path.GetFullPath(v) : null;
+    // NT_STATE_DIR (or legacy NDM_STATE_DIR) relocates all state and gives that instance its own singleton mutex and pipe, so isolated runs never touch a live queue.
+    private static readonly string? StateOverride =
+        (Environment.GetEnvironmentVariable("NT_STATE_DIR") ?? Environment.GetEnvironmentVariable("NDM_STATE_DIR")) is { Length: > 0 } v ? Path.GetFullPath(v) : null;
     public const string VariantFolder = "N&T";
     public static string StateDirectory => StateOverride ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), VariantFolder);
     private static string InstanceSuffix => StateOverride is null ? "" : "." + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(StateOverride.ToLowerInvariant())))[..12];
