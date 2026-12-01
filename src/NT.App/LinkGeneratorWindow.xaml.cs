@@ -76,6 +76,7 @@ public partial class LinkGeneratorWindow : Window
         }
         catch (Exception ex)
         {
+            ErrorHandler.Record("LinkGenerator.Resolve", ex);
             StatusLabel.Text = "Error during resolution: " + ex.Message;
         }
         finally
@@ -105,6 +106,7 @@ public partial class LinkGeneratorWindow : Window
         if (_resolved.Count == 0) return;
         AddToQueueButton.IsEnabled = false;
         int added = 0;
+        int failed = 0;
         foreach (var url in _resolved)
         {
             try
@@ -112,8 +114,15 @@ public partial class LinkGeneratorWindow : Window
                 await _manager.AddAsync(new DownloadRequest(url));
                 added++;
             }
-            catch (Exception) { }
+            catch (Exception ex)
+            {
+                failed++;
+                ErrorHandler.Record("LinkGenerator.AddToQueue", ex);
+            }
         }
-        StatusLabel.Text = $"Successfully added {added} download(s) to the queue.";
+        StatusLabel.Text = failed == 0
+            ? $"Successfully added {added} download(s) to the queue."
+            : $"Added {added} download(s); {failed} failed to save.";
+        if (added == 0) AddToQueueButton.IsEnabled = true;
     }
 }

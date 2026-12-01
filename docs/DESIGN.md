@@ -743,6 +743,13 @@ Backing the `Torrent Add Window` (Section 3.2) and the `Torrent` toolbar command
 - **Protocol Capabilities**: Supports `.torrent` metadata files and `magnet:?xt=urn:btih:` URIs, with DHT, Peer Exchange (PEX), HTTP/UDP trackers, and piece-level SHA-1/SHA-256 hash verification.
 - **Selective File Orchestration**: Users can inspect the torrent tree in `Torrent Add Window`, toggle individual files on/off, and assign per-file priorities (`High`, `Normal`, `Low`, `Skip`) before committing to the queue.
 - **Unified Resource Governance**: Torrent jobs obey the exact same global speed limits, scheduler windows, disk pre-allocation rules, and atomic `queue.json` state checkpoints as HTTP downloads.
+- **1.5.0 Pro Management & Heatmaps**: Active download/seed caps, queue reordering, force start, cumulative seed ratio tracking, unlocked hash recheck, safe cross-volume storage relocation, `.torrent` authoring (`TorrentCreateWindow`), RSS subscriptions with `NonBacktracking` regex auto-download (`TorrentRssWindow`), BEP 19 WebSeeds, IP blocklist/peer banning, NIC binding, and `PieceMapControl` piece completion + availability bars inside `TorrentDetailsWindow`.
+
+### 7.4 LinkGrabber, Hoster Probing & Package Orchestration (`LinkGrabberWindow`)
+
+Backing the toolbar `LinkGrabber` button and `Ctrl+G`:
+- **Package Extraction & Probing**: `LinkGrabberService` parses plain/HTML link dumps, `[01-10]` URL patterns, `.metalink`/`.meta4` (DTD prohibited), and `.crawljob` containers, probes hosters concurrently (`GoFile`, `Pixeldrain`, `MediaFire`, `Krakenfiles`, `Buzzheavier`, `Vikingfile`, `Cyberfile`, `1fichier`, `Google Drive`, `Dropbox`, `GitHub Releases`, `Mega.nz`, plus Debrid via DPAPI-encrypted keys), groups multi-part archives by filename stem, and links mirrors safely via `SsrfHttpGuard`.
+- **Multi-Format Extraction**: `ArchiveExtractor` uses `SharpCompress` to extract `.zip`, `.rar`, `.7z`, `.tar.*`, and multi-volume sets (`.partN.rar`, `.7z.001`, `.zip.001`) using user-managed DPAPI archive password lists while guarding against symlink escapes, path traversal, and decompression bombs.
 
 ---
 

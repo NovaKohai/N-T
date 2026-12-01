@@ -41,9 +41,9 @@ public static class RowMenu
             Schedule: single && !first.IsTorrent && !first.IsComplete,
             Remove: true,
             DeleteFromDisk: rows.Any(r => r.IsTorrent || FileOk(r)),
-            CopyMagnet: single && first.IsTorrent,
+            CopyMagnet: rows.Any(r => r.IsTorrent),
             TorrentDetails: single && first.IsTorrent,
             Sequential: single && first.IsTorrent && !first.IsComplete,
-            Queue: rows.Any(r => r.CanResume));
+            Queue: rows.Any(r => !r.IsTorrent && !r.IsComplete));
     }
 }

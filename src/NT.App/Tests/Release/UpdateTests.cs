@@ -61,7 +61,7 @@ internal static partial class ReleaseTests
 
     private static void UpdateTests(TestApp app, string root)
     {
-        SemVerTests(); ParseTests(); ReleaseNotesTests();
+        SemVerTests(); ParseTests(); ReleaseNotesTests(); ChangelogParserTests();
         CheckerTests();
         InstallerTests(root);
         ControllerTests(root);
@@ -98,6 +98,10 @@ internal static partial class ReleaseTests
         var noAssets = UpdateChecker.Parse("{\"tag_name\":\"v2.0.0\"}")!;
         Check(noAssets.Installer is null && noAssets.Checksums is null && noAssets.HtmlUrl.EndsWith("/releases/tag/v2.0.0"), "A release without assets still parses (page link falls back to the tag page)");
         Check(UpdateChecker.IsGitHubUrl(new Uri("https://github.com/x")) && UpdateChecker.IsGitHubUrl(new Uri("https://objects.githubusercontent.com/x")) && !UpdateChecker.IsGitHubUrl(new Uri("http://github.com/x")) && !UpdateChecker.IsGitHubUrl(new Uri("https://github.com.evil.example/x")), "Trusted URL rule: https on github.com / githubusercontent.com only");
+        Check(UpdateChecker.IsTrustedUrl(new Uri(UpdateChecker.DefaultCloudflareApiBase + "/api/update")) &&
+              !UpdateChecker.IsTrustedUrl(new Uri("https://attacker.workers.dev/evil.msi")) &&
+              !UpdateChecker.IsTrustedUrl(new Uri("https://attacker.pages.dev/evil.msi")) &&
+              UpdateChecker.IsTrustedUrl(new Uri("https://custom.updates.example/a"), "custom.updates.example"), "Trusted URL restricts Cloudflare to official host or configured host");
         Check(UpdateChecker.UserAgent("1.3.0") == "NeoDM/1.3.0" && UpdateChecker.ChangelogUrl == "https://github.com/NovaKohai/N-T/blob/main/CHANGELOG.md" && UpdateChecker.RepositoryUrl == "https://github.com/NovaKohai/N-T", "User agent and repository URLs");
     }
 
@@ -108,6 +112,60 @@ internal static partial class ReleaseTests
         Check(blocks[0] is { Kind: ReleaseNotes.Kind.Heading, Text: "What's new" } && blocks.Count(b => b.Kind == ReleaseNotes.Kind.Heading) == 3 && blocks.Count(b => b.Kind == ReleaseNotes.Kind.Bullet) == 3, "Release notes: headings and bullets are recognised");
         Check(text.Contains("Dark menus no longer show white border lines.") && text.Contains("Check for updates in the Help menu.") && text.Any(t => t.StartsWith("Browser downloads are cancelled") && t.EndsWith("opens in front of the browser.")), "Release notes: emphasis/code marks removed, wrapped bullet lines joined");
         Check(text.Last() == "See the changelog." && !text.Any(t => t.Contains('*') || t.Contains('`') || t.Contains("](")), "Release notes: links are shown as their text, no Markdown syntax left");
+    }
+
+    private static void ChangelogParserTests()
+    {
+        // 1. Separators with hyphenated words (Audio-Only, Retry-After, etc.)
+        var (t1, d1) = ChangelogParser.SplitTitleAndDescription("Audio-Only Downloads: Support MP3 and AAC extraction");
+        Check(t1 == "Audio-Only Downloads" && d1 == "Support MP3 and AAC extraction", "Separator ': ' does not break 'Audio-Only'");
+
+        var (t2, d2) = ChangelogParser.SplitTitleAndDescription("Adaptive HTTP 429 & 503 Backoff - Coordinate retry after with jitter");
+        Check(t2 == "Adaptive HTTP 429 & 503 Backoff" && d2 == "Coordinate retry after with jitter", "Separator ' - ' splits title and description cleanly");
+
+        var (t3, d3) = ChangelogParser.SplitTitleAndDescription("Retry-After Support — Support HTTP-Date and delta-seconds");
+        Check(t3 == "Retry-After Support" && d3 == "Support HTTP-Date and delta-seconds", "Separator ' — ' does not break 'Retry-After'");
+
+        var (t4, d4) = ChangelogParser.SplitTitleAndDescription("No-Separator Feature Title Only");
+        Check(t4 == "No-Separator Feature Title Only" && d4 == "", "Line without space-delimited separator remains full title");
+
+        // 2. Hero selection and removal from ChangesList (Deduplication)
+        string mdWithFeatures = "## What's new\r\n\r\n### Added\r\n- Main Hero Feature: First major highlight\r\n- Second Feature: Another addition\r\n\r\n### Fixed\r\n- Fixed bug: Resolved UI glitch\r\n";
+        var (hero, items) = ChangelogParser.Parse(mdWithFeatures);
+        Check(hero != null && hero.Title == "Main Hero Feature" && hero.Description == "First major highlight" && hero.IsHero, "First feature selected as Hero");
+        Check(items.Count == 2, "Items list contains remaining 2 items (hero removed)");
+        Check(items.All(i => i.Title != "Main Hero Feature"), "Hero is not duplicated in items list");
+        Check(items[0].Category == ChangeCategory.Feature && items[0].Title == "Second Feature", "Second feature remains in items");
+        Check(items[1].Category == ChangeCategory.BugFix && items[1].Title == "Fixed bug", "Bug fix remains in items");
+
+        // 3. Fallback rule for unstructured/heading-less markdown
+        string plainText = "Performance improvements and memory optimisations.\r\nQueue persistence stability fix.\r\n";
+        var (heroPlain, itemsPlain) = ChangelogParser.Parse(plainText);
+        Check(heroPlain == null, "Unstructured text has no hero");
+        Check(itemsPlain.Count == 2, "Unstructured lines parsed as items");
+        Check(itemsPlain.All(i => i.Category == ChangeCategory.Update && i.CategoryText == "UPDATE"), "Unstructured items fall back to ChangeCategory.Update");
+        Check(itemsPlain[0].Title == "Performance improvements and memory optimisations.", "Fallback item preserves title");
+
+        // 4. Category heading recognition
+        string multiCategory = "### Engine\r\n- Core Multi-Threading: Segment processing improvements\r\n### Improvements\r\n- UI Responsiveness - Smoother animations\r\n### Security\r\n- Cookie Handling: HttpOnly isolation\r\n";
+        var (_, catItems) = ChangelogParser.Parse(multiCategory);
+        Check(catItems.Count == 3, "Parsed 3 multi-category items");
+        Check(catItems[0].Category == ChangeCategory.Engine && catItems[0].CategoryText == "ENGINE", "Engine category recognized");
+        Check(catItems[1].Category == ChangeCategory.Improvement && catItems[1].CategoryText == "IMPROVEMENT", "Improvement category recognized");
+        Check(catItems[2].Category == ChangeCategory.Security && catItems[2].CategoryText == "SECURITY", "Security category recognized");
+
+        // 5. Clean markdown & wrapped lines
+        string wrappedMd = "### Fixed\r\n- Dark menus no longer show **white** border lines.\r\n- Browser downloads are cancelled in the browser.\r\n  The dialog opens in front of the browser.\r\n";
+        var (_, wrappedItems) = ChangelogParser.Parse(wrappedMd);
+        Check(wrappedItems.Count == 2, "Wrapped lines joined into single item");
+        Check(!wrappedItems[0].Title.Contains("**"), "Markdown asterisks stripped from title");
+        Check(wrappedItems[1].Title.Contains("The dialog opens in front of the browser"), "Indented second line appended to item");
+
+        // 6. Null and empty handling
+        var (heroNull, itemsNull) = ChangelogParser.Parse(null);
+        Check(heroNull == null && itemsNull.Count == 0, "Null markdown returns empty list safely");
+        var (heroEmpty, itemsEmpty) = ChangelogParser.Parse("   \r\n   ");
+        Check(heroEmpty == null && itemsEmpty.Count == 0, "Whitespace-only markdown returns empty list safely");
     }
 
     private static void CheckerTests()
@@ -209,8 +267,8 @@ internal static partial class ReleaseTests
 
     private sealed class FakeLauncher : IInstallerLauncher
     {
-        public LaunchResult Result = LaunchResult.Started; public List<string> Paths = new();
-        public LaunchResult Launch(string msiPath) { Paths.Add(msiPath); return Result; }
+        public LaunchResult Result = LaunchResult.Started; public List<string> Paths = new(); public Exception? ThrowError;
+        public LaunchResult Launch(string msiPath) { if (ThrowError is not null) throw ThrowError; Paths.Add(msiPath); return Result; }
     }
 
     private static void ControllerTests(string root)
@@ -284,7 +342,8 @@ internal static partial class ReleaseTests
             string Text(string name) => ((TextBlock)w.FindName(name)).Text;
             Check(Text("HeadingText") == "N&T 1.3.1 is available (you have 1.3.0)", "Update window: 'N&T 1.3.1 is available (you have 1.3.0)'");
             var notes = Visual<TextBlock>((DependencyObject)w.FindName("NotesPanel")).Select(t => t.Text).ToList();
-            Check(notes.Any(t => t.StartsWith("•  Dark menus")) && notes.Contains("What's new") && !notes.Any(t => t.Contains("**")), "Update window: release notes are rendered from the release body");
+            Check(notes.Any(t => t.Contains("Dark menus no longer show white border lines")) && notes.Contains("FIX") && !notes.Any(t => t.Contains("**")), "Update window: release notes are rendered with category cards from the release body");
+            Check(Text("HeroTitle") == "Check for updates in the Help menu.", "Update window: hero card displays the first feature");
             Check(w.FindName("UpdateButton") is Button { Content: "_Update now" } && w.FindName("LaterButton") is Button { Content: "Remind me _later" } && w.FindName("SkipButton") is Button { Content: "_Skip this version" }, "Update window: Update now / Remind me later / Skip this version buttons");
             var changelog = (Hyperlink)w.FindName("ChangelogLink"); var page = (Hyperlink)w.FindName("ReleaseLink");
             Check(changelog.NavigateUri.AbsoluteUri == UpdateChecker.ChangelogUrl && page.NavigateUri.AbsoluteUri == release.HtmlUrl, "Update window: 'View full changelog' and 'Release page' links point to CHANGELOG.md on GitHub and the release page");
@@ -316,6 +375,17 @@ internal static partial class ReleaseTests
             var noSums = new UpdateWindow(release with { Checksums = null }, controller); noSums.Show(); Pump(80);
             Check(!((Button)noSums.FindName("UpdateButton")).IsEnabled && ((TextBlock)noSums.FindName("StatusText")).Text.Contains("SHA256SUMS.txt"), "Release without SHA256SUMS.txt: 'Update now' is disabled and the reason is shown");
             noSums.Close();
+
+            // Arabic RTL alignment and unexpected launcher exception cleanup
+            var rtlRelease = release with { Body = "### Added\r\n- دعم العربية: تحسين تخطيط النوافذ من اليمين إلى اليسار\r\n- تحسين الأداء: تسريع معالجة القوائم\r\n" };
+            var rtlWin = new UpdateWindow(rtlRelease, controller); rtlWin.Show(); Pump(80);
+            Check(((Border)rtlWin.FindName("HeroCard")).FlowDirection == FlowDirection.RightToLeft && ((TextBlock)rtlWin.FindName("HeroTitle")).FlowDirection == FlowDirection.RightToLeft, "Update window: Arabic hero sets RightToLeft FlowDirection");
+            launcher.ThrowError = new InvalidOperationException("unexpected launch boom");
+            try
+            {
+                Check(!Sync(rtlWin.InstallAsync()) && !rtlWin.Installing && ((Button)rtlWin.FindName("UpdateButton")).IsEnabled && ((TextBlock)rtlWin.FindName("StatusText")).Text.Contains("unexpected error"), "Update window: unexpected exception resets Installing state cleanly");
+            }
+            finally { launcher.ThrowError = null; rtlWin.Close(); }
 
             // Options: checkbox + skipped memory
             string dir = Path.Combine(root, "upd-options"); Directory.CreateDirectory(dir);

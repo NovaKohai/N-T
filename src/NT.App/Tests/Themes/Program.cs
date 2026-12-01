@@ -1,4 +1,4 @@
-global using System.IO;
+﻿global using System.IO;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Windows;
@@ -239,7 +239,7 @@ internal static class ThemeTests
         File.WriteAllText(file, JsonSerializer.Serialize(new { DownloadDirectory = Path.Combine(root, "files"), Theme = "Light" }));
         var legacyLight = AppSettings.Load(dir);
         Check(legacyDark.Theme == "Dark" && legacyDark.AccentOverride is null && legacyLight.Theme == "Light" && legacyLight.SettingsSchema == AppSettings.CurrentSchema, "Legacy 'Dark'/'Light' (no accent field) keep their choice; accent defaults to none; no schema bump needed");
-        Check(AppSettings.CurrentSchema == 4, "Settings schema unchanged (4): the new fields are additive");
+        Check(AppSettings.CurrentSchema == 5, "Settings schema is 5 (extension guide flag added): the new fields are additive");
         foreach (var (json, theme, accent, label) in new[]
         {
             ("{\"Theme\":\"Neon\"}", "Light", (string?)null, "unknown theme"), ("{\"Theme\":\"midnight\",\"AccentOverride\":\"#abcdef\"}", "Midnight", "#ABCDEF", "lower-case ids and accents are canonicalised"),
@@ -414,12 +414,26 @@ internal static class ThemeTests
             options.Close(); Use(theme.Id);
 
             var progress = new DownloadProgressWindow(manager, downloading.Id, new JobCompletionStore(), settings) { ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = 40, Top = 40 };
-            progress.Show(); Pump(150);
-            var pshot = Capture(progress);
-            Check(pshot.PixelWidth > 300 && Pixels(pshot).Count(p => Same(Color.FromRgb(p.R, p.G, p.B), Brush("CanvasBrush"), 3)) > 5000, t + "progress window renders in the theme");
-            progress.Close();
+            try
+            {
+                progress.Show(); Pump(150);
+                var connList = (ListView)progress.FindName("ConnectionList");
+                if (connList.Items.Count > 0)
+                {
+                    connList.SelectedIndex = 0; Pump(60);
+                    var rowItem = (ListViewItem?)connList.ItemContainerGenerator.ContainerFromIndex(0);
+                    var rowBorder = rowItem?.Template?.FindName("RowBorder", rowItem) as Border;
+                    var rowBg = rowBorder?.Background as SolidColorBrush;
+                    var rowFg = rowItem?.Foreground as SolidColorBrush;
+                    Check(rowBg != null && Same(rowBg.Color, Brush("AccentSoftBrush"), 2), t + $"selected connection row uses themed AccentSoftBrush (not Aero white) [sel={connList.SelectedIndex}, bg={rowBg?.Color}]");
+                    Check(rowFg != null && Contrast(rowFg.Color, Brush("AccentSoftBrush")) >= 4.5, t + "selected connection row text keeps >= 4.5:1 contrast");
+                }
+                var pshot = Capture(progress);
+                Check(pshot.PixelWidth > 300 && Pixels(pshot).Count(p => Same(Color.FromRgb(p.R, p.G, p.B), Brush("CanvasBrush"), 3)) > 5000 && (connList.Items.Count == 0 || Pixels(pshot).Count(p => Same(Color.FromRgb(p.R, p.G, p.B), Brush("AccentSoftBrush"), 3)) > 150), t + "progress window and selected connection row render in the theme");
+            }
+            finally { progress.Close(); }
 
-            var small = new List<Window> { new AboutWindow(), new AddDownloadWindow("https://example.org/file.zip"), new TextPromptWindow("Rename", "New name", "file.zip", _ => null), new DownloadCompleteWindow(completed, settings, () => { }), new PropertiesWindow(main.Rows.First(r => r.Id == completed.Id)) };
+            var small = new List<Window> { new AboutWindow(), new AddDownloadWindow("https://example.org/file.zip"), new TextPromptWindow("Rename", "New name", "file.zip", _ => null), new DownloadCompleteWindow(completed, settings, () => { }), new PropertiesWindow(main.Rows.First(r => r.Id == completed.Id)), new TorrentCreateWindow(), new LinkGrabberWindow(manager, null, settings), new TorrentRssWindow(new NT.Torrent.TorrentRssService(Path.Combine(root, "rss-theme-" + theme.Id + ".json"))), new ExtensionGuideWindow(), new FeedbackWindow(settings), new SchedulerWindow(manager, DownloadManager.MainQueueId) };
             foreach (var win in small) { win.ShowInTaskbar = false; win.WindowStartupLocation = WindowStartupLocation.Manual; win.Left = 50; win.Top = 50; win.Show(); }
             Pump(150);
             Check(small.All(win => win.IsVisible && ((FrameworkElement)win.Content).ActualWidth > 100 && Same(((SolidColorBrush)win.Background).Color, canvas)), t + "About, Add, prompt, completion and Properties windows render in the theme");

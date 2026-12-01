@@ -64,7 +64,16 @@ var tests = new (string Name, Func<Task> Run)[]
     ("downloadable link classification and filtering", () => { DownloadableLinkDetectorTests.Run(); return Task.CompletedTask; }),
     ("host link resolution (datanodes.to, fuckingfast.co, batch, error handling)", HostLinkResolverTests.RunAsync),
     ("checksum verification: matching hash completes, mismatch fails with integrity error", () => ManageTests.ChecksumVerification(Paths)),
-    ("range-hostile 403 falls back to single-stream GET", RangeForbiddenFallback)
+    ("range-hostile 403 falls back to single-stream GET", RangeForbiddenFallback),
+    ("tool detection: probe caching and dynamic re-search without restart", ToolDetection),
+    ("youtube quality: options normalization, fallback chain, audio mp3/m4a, ffmpeg requirements", () => { YoutubeQualityTests.Run(); return Task.CompletedTask; }),
+    ("adaptive rate limit backoff: retry-after formats, 5m cap pause, host coordination, jitter", RateLimitBackoffTests.RunAsync),
+    ("batch chunk collector: chunking, out-of-order reassembly, referer, cookies, stale pruning", BatchChunkCollectorTests.RunAsync),
+    ("audit regressions: pattern bounds, sanitize, host schemes, youtube referer, redirect scrubbing", () => AuditRegressionTests.RunAsync(Paths)),
+    ("expanded hosters, Debrid client, and Mega.nz crypto + Meta-MAC", ExpandedHostResolverTests.RunAsync),
+    ("SSRF guard, redirect bounds, and multi-mirror failover", () => SsrfAndMirrorTests.RunAsync(Paths)),
+    ("LinkGrabber extraction, Metalink/Crawljob parsing, mirror & package grouping", LinkGrabberTests.RunAsync),
+    ("named queues: stopped hold, per-queue order, isolation, schedules, persistence, completion", NamedQueues)
 };
 var filter = args.FirstOrDefault(a => !a.StartsWith("--"));
 var activeTests = filter != null ? tests.Where(t => t.Name.Contains(filter, StringComparison.OrdinalIgnoreCase)).ToArray() : tests;
@@ -403,4 +412,91 @@ async Task QueueControls()
     Exact(await Complete(manager, third.Id), server.Payload);
     Exact(await Complete(manager, second.Id), server.Payload);
     Exact(await Complete(manager, paused.Id), server.Payload);
+}
+
+Task ToolDetection()
+{
+    var yt1 = DownloadManager.FindYtDlp();
+    var yt2 = DownloadManager.FindYtDlp();
+    Check(yt1 == yt2, "Consecutive FindYtDlp calls must return consistent result");
+    if (yt1 != null)
+    {
+        Check(File.Exists(yt1), "Detected yt-dlp path must exist on disk");
+    }
+
+    var ff1 = DownloadManager.FindFfmpeg();
+    var ff2 = DownloadManager.FindFfmpeg();
+    Check(ff1 == ff2, "Consecutive FindFfmpeg calls must return consistent result");
+    if (ff1 != null)
+    {
+        Check(File.Exists(ff1), "Detected ffmpeg path must exist on disk");
+    }
+
+    return Task.CompletedTask;
+}
+
+async Task NamedQueues()
+{
+    using var server = new FixtureServer();
+    var paths = Paths();
+    var completedEvents = new List<string>();
+
+    using (var manager = Manager(paths, concurrent: 2))
+    {
+        manager.QueueCompleted += id => { lock (completedEvents) completedEvents.Add(id); };
+        Check(manager.Queues.Any(q => q.Id == DownloadManager.MainQueueId && q.Name == "Main download queue" && !q.IsRunning), "Built-in Main download queue exists and starts stopped");
+
+        // Adding with QueueId while stopped must NOT trigger any HTTP request
+        var q1 = await manager.AddAsync(new(server.BaseUrl + "/range?q1", QueueId: DownloadManager.MainQueueId));
+        var q2 = await manager.AddAsync(new(server.BaseUrl + "/range?q2", QueueId: DownloadManager.MainQueueId));
+        await Task.Delay(350);
+        Check(Job(manager, q1.Id).Status == "Paused" && Job(manager, q2.Id).Status == "Paused", "Stopped queue holds queued files as Paused");
+        Check(server.Requests("/range") == 0, "Stopped queue makes zero HTTP requests");
+
+        // Direct job completes cleanly while Main download queue stays stopped
+        var direct = await manager.AddAsync(new(server.BaseUrl + "/range?direct"));
+        Exact(await Complete(manager, direct.Id), server.Payload);
+        Check(Job(manager, q1.Id).Status == "Paused" && Job(manager, q2.Id).Status == "Paused", "Direct job completion leaves stopped Main queue waiting");
+
+        // Custom queue: reorder, run strictly in queue order, isolate from other queues, and fire QueueCompleted once
+        var batch = manager.CreateQueue("Night Batch", maxConcurrentDownloads: 1);
+        manager.AssignToQueue(q2.Id, batch.Id);
+        manager.AssignToQueue(q1.Id, batch.Id);
+        Check(manager.Queues.Single(q => q.Id == batch.Id).JobIds.SequenceEqual(new[] { q2.Id, q1.Id }), "AssignToQueue moves jobs cleanly to Night Batch");
+        Check(manager.MoveJobInQueue(batch.Id, q1.Id, -1), "MoveJobInQueue promotes second job ahead of first");
+        Check(manager.Queues.Single(q => q.Id == batch.Id).JobIds.SequenceEqual(new[] { q1.Id, q2.Id }), "Reordered queue order persisted");
+
+        var heldInMain = await manager.AddAsync(new(server.BaseUrl + "/range?held", QueueId: DownloadManager.MainQueueId));
+        var startedCount = manager.StartQueue(batch.Id);
+        Check(startedCount == 2, "StartQueue(batchId) starts only Night Batch");
+        Exact(await Complete(manager, q1.Id), server.Payload);
+        Exact(await Complete(manager, q2.Id), server.Payload);
+        await Task.Delay(350);
+        Check(Job(manager, heldInMain.Id).Status == "Paused", "Main download queue stays paused when another queue runs");
+        Check(completedEvents.Contains(batch.Id) && !manager.Queues.Single(q => q.Id == batch.Id).IsRunning, "QueueCompleted fires and finished queue resets to stopped");
+
+        // Schedule & completion config persistence
+        var dueSoon = DateTimeOffset.UtcNow.AddSeconds(2);
+        manager.ConfigureQueue(DownloadManager.MainQueueId, new DownloadQueueSettings(
+            "Main download queue",
+            2,
+            new DownloadQueueSchedule(QueueScheduleKind.OneTime, dueSoon.ToLocalTime().TimeOfDay, dueSoon),
+            "PlaySound",
+            CompletionForce: true));
+        Check(File.Exists(Path.Combine(paths.State, "queues.json")), "queues.json persisted atomically");
+    }
+
+    // Restart recovery preserves custom queue, config, and one-time schedule fires when due
+    using (var reopened = Manager(paths, concurrent: 2))
+    {
+        var mainQ = reopened.Queues.Single(q => q.Id == DownloadManager.MainQueueId);
+        var batchQ = reopened.Queues.Single(q => q.Name == "Night Batch");
+        Check(mainQ.MaxConcurrentDownloads == 2 && mainQ.CompletionActionName == "PlaySound" && mainQ.CompletionForce && mainQ.Schedule.Kind == QueueScheduleKind.OneTime, "Restart restores queue concurrency, schedule, and completion settings");
+        Check(batchQ.JobIds.Count == 2, "Restart restores custom queue and job assignments");
+
+        var scheduledJob = reopened.Jobs.Single(j => j.Url.EndsWith("/range?held"));
+        Exact(await Complete(reopened, scheduledJob.Id), server.Payload);
+        reopened.DeleteQueue(batchQ.Id);
+        Check(reopened.Queues.All(q => q.Id != batchQ.Id) && reopened.Jobs.Count(j => j.QueueId == null) >= 3, "DeleteQueue removes queue cleanly while preserving jobs");
+    }
 }

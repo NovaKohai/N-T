@@ -48,9 +48,10 @@ public static class DownloadableLinkDetector
         if (trimmed.Any(char.IsWhiteSpace) || trimmed.Length > 8192)
             return false;
 
-        // Magnet links
-        if (trimmed.StartsWith("magnet:?xt=urn:btih:", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.StartsWith("magnet:?xt=urn:btmh:", StringComparison.OrdinalIgnoreCase))
+        // Magnet links: parameters can appear in any order (e.g. magnet:?dn=...&xt=urn:btih:...)
+        if (trimmed.StartsWith("magnet:?", StringComparison.OrdinalIgnoreCase) &&
+            (trimmed.Contains("xt=urn:btih:", StringComparison.OrdinalIgnoreCase) ||
+             trimmed.Contains("xt=urn:btmh:", StringComparison.OrdinalIgnoreCase)))
         {
             cleanedUrl = trimmed;
             isMagnet = true;

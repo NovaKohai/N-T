@@ -25,6 +25,7 @@ public partial class DownloadOptionsDialog : Window
     private readonly Func<CancellationToken, Task<NameProbeResult?>>? _probe;
     private readonly CancellationTokenSource _probeCancel = new();
     private readonly IEnumerable<DownloadJob>? _existingJobs;
+    private readonly bool _isYoutube;
     private DownloadJob? _duplicateMatch;
     private bool _programmatic, _nameEdited, _pathEdited, _categoryEdited;
     private NameProbeResult? _seen;
@@ -37,21 +38,29 @@ public partial class DownloadOptionsDialog : Window
     public NameProbeResult? Detected => _seen;
     public Task ProbeTask { get; private set; } = Task.CompletedTask;
 
+    public string SelectedQueueId => (QueueCombo?.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Tag as string ?? DownloadManager.MainQueueId;
+
     /// <param name="suggestedFileName">The name the browser itself decided (may be empty).</param>
     /// <param name="mime">The browser's content type for the download (may be empty).</param>
     /// <param name="probe">Quick HEAD / ranged-GET look at the link; fills the name, size and type when it answers.</param>
     public DownloadOptionsDialog(string url, string? suggestedFileName, string? referer, string? cookie, string defaultDownloadDirectory,
         string? mime = null, Func<CancellationToken, Task<NameProbeResult?>>? probe = null, Func<string, string>? autoFolder = null,
-        int? currentConcurrency = null, IEnumerable<DownloadJob>? existingJobs = null)
+        int? currentConcurrency = null, IEnumerable<DownloadJob>? existingJobs = null,
+        IEnumerable<DownloadQueueSnapshot>? availableQueues = null)
     {
         _autoFolder = autoFolder;
         _defaultDownloadDirectory = defaultDownloadDirectory;
         _existingJobs = existingJobs;
         _uri = new Uri(url);
+        _isYoutube = DownloadManager.IsYoutubeUrl(url);
         _browserName = string.IsNullOrWhiteSpace(suggestedFileName) ? null : suggestedFileName;
         _browserMime = string.IsNullOrWhiteSpace(mime) ? null : mime;
         _probe = probe;
         InitializeComponent();
+        var qItems = (availableQueues ?? [new DownloadQueueSnapshot(DownloadManager.MainQueueId, "Main download queue", true, false, 1, DownloadQueueSchedule.Empty, "None", false, [])]).ToList();
+        foreach (var q in qItems)
+            QueueCombo.Items.Add(new System.Windows.Controls.ComboBoxItem { Content = q.Name, Tag = q.Id });
+        if (QueueCombo.Items.Count > 0) QueueCombo.SelectedIndex = 0;
         
         UrlDisplay.Text = url;
         CheckDuplicate(url);
@@ -71,9 +80,16 @@ public partial class DownloadOptionsDialog : Window
         {
             ConcurrentInput.SelectedIndex = 2;
         }
+
+        if (_isYoutube && MediaOptionsPanel is not null)
+        {
+            MediaOptionsPanel.Visibility = Visibility.Visible;
+            SelectQualityTag(YtDlpFormatHelper.NormalizeQuality(null, url));
+            UpdateFfmpegWarning();
+        }
         
         // Best name known before the server answers: the browser's, else the address.
-        SetName(FileNameResolver.Resolve(_uri, _browserName, _browserMime, null).Name);
+        SetName(ResolveInitialName());
         
         // Store referer and cookie for later use
         Tag = new { Referer = referer, Cookie = cookie };
@@ -231,12 +247,117 @@ public partial class DownloadOptionsDialog : Window
         if (_probeCancel.IsCancellationRequested) return;
         _seen = seen;
         if (seen is null) { DetectedInfo.Text = "Could not check the link. The name comes from the address and is completed when the download starts."; return; }
-        SetName(FileNameResolver.Resolve(_uri, _browserName, _browserMime, seen).Name);
+        SetName(ResolveProbedName(seen));
         var parts = new List<string>();
         if (seen.Length is > 0) parts.Add("Size: " + DownloadRow.FormatBytes(seen.Length.Value));
         var type = seen.ContentType?.Split(';')[0].Trim();
-        if (!string.IsNullOrEmpty(type)) parts.Add("Type: " + type);
-        DetectedInfo.Text = parts.Count > 0 ? string.Join("  \u00b7  ", parts) : "Detected from the server.";
+        if (!string.IsNullOrEmpty(type) && !type.Equals("text/html", StringComparison.OrdinalIgnoreCase)) parts.Add("Type: " + type);
+        bool onlySuggested = seen.Status is <= 0 or >= 400 || (seen.ContentType?.Contains("text/html", StringComparison.OrdinalIgnoreCase) ?? false);
+        DetectedInfo.Text = parts.Count > 0
+            ? string.Join("  \u00b7  ", parts)
+            : onlySuggested && !string.IsNullOrWhiteSpace(seen.SuggestedName)
+                ? "Suggested from webpage metadata \u00b7 final file name verified at start."
+                : "Detected from the server.";
+    }
+
+    private string? SelectedQualityTag() =>
+        _isYoutube && QualityCombo?.SelectedItem is System.Windows.Controls.ComboBoxItem item && item.Tag is string tag
+            ? tag
+            : null;
+
+    private void SelectQualityTag(string tag)
+    {
+        if (QualityCombo is null) return;
+        _programmatic = true;
+        try
+        {
+            foreach (System.Windows.Controls.ComboBoxItem item in QualityCombo.Items)
+            {
+                if (string.Equals(item.Tag as string, tag, StringComparison.OrdinalIgnoreCase))
+                {
+                    QualityCombo.SelectedItem = item;
+                    break;
+                }
+            }
+        }
+        finally { _programmatic = false; }
+    }
+
+    private string ResolveInitialName()
+    {
+        var name = FileNameResolver.Resolve(_uri, _browserName, _browserMime, null).Name;
+        if (!_isYoutube) return name;
+
+        var opts = YtDlpFormatHelper.GetFormatOptions(SelectedQualityTag(), _uri.AbsoluteUri);
+        if (_browserName is null)
+        {
+            return opts.IsExtractAudioMp3 ? "audio.mp3" : opts.IsAudioOnly ? "audio.m4a" : "video.mp4";
+        }
+        var ext = Path.GetExtension(name);
+        return ext.Equals(opts.TargetExtension, StringComparison.OrdinalIgnoreCase)
+            ? name
+            : Path.ChangeExtension(name, opts.TargetExtension);
+    }
+
+    private string ResolveProbedName(NameProbeResult seen)
+    {
+        var resolved = FileNameResolver.Resolve(_uri, _browserName, _browserMime, seen).Name;
+        if (!_isYoutube) return resolved;
+
+        var opts = YtDlpFormatHelper.GetFormatOptions(SelectedQualityTag(), _uri.AbsoluteUri);
+        if (_browserName is null)
+        {
+            var cur = NameInput.Text.Trim();
+            if (!string.IsNullOrEmpty(cur)) return Path.ChangeExtension(cur, opts.TargetExtension);
+            return opts.IsExtractAudioMp3 ? "audio.mp3" : opts.IsAudioOnly ? "audio.m4a" : "video.mp4";
+        }
+        return Path.ChangeExtension(resolved, opts.TargetExtension);
+    }
+
+    private void UpdateFfmpegWarning()
+    {
+        if (FfmpegWarningCard is null) return;
+        if (!_isYoutube)
+        {
+            FfmpegWarningCard.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var opts = YtDlpFormatHelper.GetFormatOptions(SelectedQualityTag(), _uri.AbsoluteUri);
+        bool hasFfmpeg = !string.IsNullOrEmpty(DownloadManager.FindFfmpeg());
+        bool show = opts.RequiresFfmpeg && !hasFfmpeg;
+        FfmpegWarningCard.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (show && FfmpegWarningDetails is not null)
+        {
+            FfmpegWarningDetails.Text = opts.IsExtractAudioMp3
+                ? "FFmpeg is needed to convert YouTube audio to MP3. Without it, select Audio (.m4a) to download without transcoding, or install FFmpeg."
+                : "FFmpeg is needed to merge separate 1080p/4K streams. Without it, select 720p or install FFmpeg.";
+        }
+    }
+
+    private void QualityCombo_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        if (_programmatic || !_isYoutube || !IsInitialized || NameInput is null || PathInput is null) return;
+        UpdateFfmpegWarning();
+        var opts = YtDlpFormatHelper.GetFormatOptions(SelectedQualityTag(), _uri.AbsoluteUri);
+        var cur = NameInput.Text.Trim();
+        var nextName = string.IsNullOrEmpty(cur)
+            ? (opts.IsExtractAudioMp3 ? "audio.mp3" : opts.IsAudioOnly ? "audio.m4a" : "video.mp4")
+            : Path.ChangeExtension(cur, opts.TargetExtension);
+        _programmatic = true;
+        try
+        {
+            NameInput.Text = nextName;
+            Title = nextName;
+            var category = DetectCategory(nextName);
+            if (!_categoryEdited) { Category = category; SelectCategory(category); }
+            if (!_pathEdited)
+            {
+                var path = !_categoryEdited && _autoFolder is not null ? _autoFolder(nextName) : GetCategoryPath(Category);
+                PathInput.Text = path; SavePath = path;
+            }
+            UpdateCategoryGlyph();
+        }
+        finally { _programmatic = false; }
     }
 
     private void Finish(bool accepted)
@@ -319,6 +440,7 @@ public partial class DownloadOptionsDialog : Window
         if (ValidateAndPrepare())
         {
             UserAction = DialogAction.Queue;
+            if (Request is not null) Request = Request with { QueueId = SelectedQueueId };
             Finish(true);
         }
     }
@@ -400,10 +522,15 @@ public partial class DownloadOptionsDialog : Window
                 DesiredConcurrency = conc;
             
             var metadata = (dynamic?)Tag;
-            // The user's own name, or the browser's, is kept as is. Only a name derived from the address alone that the server has not confirmed yet
-            // stays open for the engine to refine from the server's answer when the transfer starts.
-            bool open = !_nameEdited && _browserName is null && _seen is null;
-            Request = new DownloadRequest(url, name, metadata?.Referer, metadata?.Cookie, open, PathIsAuto ? null : savePath);
+            // The user's own name, or the browser's, is kept as is. Only a name confirmed by a 2xx server Content-Disposition or non-HTML
+            // binary extension is locked; anything unconfirmed or only suggested stays open so the engine settles it at download start.
+            var resolvedSeen = _seen is null ? null : FileNameResolver.Resolve(_uri, _browserName, _browserMime, _seen);
+            bool confirmedFromServer = _seen is { Status: >= 200 and < 300 } &&
+                (FileNameResolver.FromContentDisposition(_seen.ContentDisposition) is not null ||
+                 (resolvedSeen is { HasExtension: true, Source: not NameSource.Fallback } &&
+                  !(_seen.ContentType?.Contains("text/html", StringComparison.OrdinalIgnoreCase) ?? false)));
+            bool open = !_nameEdited && _browserName is null && !_isYoutube && !confirmedFromServer;
+            Request = new DownloadRequest(url, name, metadata?.Referer, metadata?.Cookie, open, PathIsAuto ? null : savePath, Quality: SelectedQualityTag());
             SavePath = savePath;
             
             var selectedCategory = (CategoryDropdown.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Tag as string;

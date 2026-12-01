@@ -1,0 +1,126 @@
+<Window Style="{StaticResource {x:Type Window}}" x:Class="NT.App.TorrentRssWindow" Icon="Assets/NT.ico"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:NT.App"
+        Title="Torrent RSS Feeds &amp; Rules" Width="860" Height="600" MinWidth="660" MinHeight="480"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
+  <Grid Margin="18">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+
+    <DockPanel Margin="0,0,0,12">
+      <Button x:Name="CheckAllButton" DockPanel.Dock="Right" Content="_Check Selected Feed" Click="CheckFeed_Click" Style="{StaticResource PrimaryButton}" local:Ui.Icon="{StaticResource IconRefresh}"/>
+      <StackPanel>
+        <TextBlock Text="Torrent RSS Subscriptions" Style="{StaticResource DialogHeading}"/>
+        <TextBlock Text="Monitor RSS/Atom torrent feeds and auto-match releases using safe NonBacktracking regex filters." Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+      </StackPanel>
+    </DockPanel>
+
+    <Grid Grid.Row="1">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="290"/>
+        <ColumnDefinition Width="14"/>
+        <ColumnDefinition Width="*"/>
+      </Grid.ColumnDefinitions>
+
+      <DockPanel>
+        <Border DockPanel.Dock="Top" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="{DynamicResource CardRadius}" Padding="10" Margin="0,0,0,10">
+          <StackPanel>
+            <TextBlock Text="Add Feed" FontWeight="SemiBold" Margin="0,0,0,6"/>
+            <Label Content="_Name" Target="{Binding ElementName=FeedNameBox}" Padding="0,0,0,2" Foreground="{DynamicResource InkBrush}"/>
+            <TextBox x:Name="FeedNameBox" MinHeight="30" Padding="8,4" Margin="0,0,0,6" AutomationProperties.Name="Feed name"/>
+            <Label Content="_Feed URL (HTTP/HTTPS)" Target="{Binding ElementName=FeedUrlBox}" Padding="0,0,0,2" Foreground="{DynamicResource InkBrush}"/>
+            <TextBox x:Name="FeedUrlBox" MinHeight="30" Padding="8,4" Margin="0,0,0,8" AutomationProperties.Name="Feed URL"/>
+            <StackPanel Orientation="Horizontal">
+              <Button x:Name="AddFeedButton" Content="_Add Feed" Click="AddFeed_Click" MinHeight="30" Margin="0,0,6,0" local:Ui.Icon="{StaticResource IconPlus}"/>
+              <Button x:Name="RemoveFeedButton" Content="_Remove" Click="RemoveFeed_Click" MinHeight="30" local:Ui.Icon="{StaticResource IconTrash}"/>
+            </StackPanel>
+          </StackPanel>
+        </Border>
+
+        <ListView x:Name="FeedList" Background="{DynamicResource SurfaceBrush}" Foreground="{DynamicResource InkBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" SelectionChanged="FeedList_SelectionChanged" AutomationProperties.Name="RSS Feeds">
+          <ListView.View>
+            <GridView>
+              <GridViewColumn Header="Feed" Width="130" DisplayMemberBinding="{Binding Name}"/>
+              <GridViewColumn Header="Last status" Width="135" DisplayMemberBinding="{Binding StatusSummary}"/>
+            </GridView>
+          </ListView.View>
+        </ListView>
+      </DockPanel>
+
+      <Grid Grid.Column="2">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="12"/>
+          <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="{DynamicResource CardRadius}" Padding="10">
+          <StackPanel>
+            <DockPanel Margin="0,0,0,6">
+              <Button x:Name="AddRuleButton" DockPanel.Dock="Right" Content="Add _Rule" Click="AddRule_Click" MinHeight="28" Padding="10,3" local:Ui.Icon="{StaticResource IconPlus}"/>
+              <TextBlock Text="Auto-Download Regex Rules" FontWeight="SemiBold" VerticalAlignment="Center"/>
+            </DockPanel>
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="8"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="8"/>
+                <ColumnDefinition Width="*"/>
+              </Grid.ColumnDefinitions>
+              <StackPanel>
+                <Label Content="Rule _name" Target="{Binding ElementName=RuleNameBox}" Padding="0,0,0,2" Foreground="{DynamicResource InkBrush}"/>
+                <TextBox x:Name="RuleNameBox" MinHeight="30" Padding="8,4" AutomationProperties.Name="Rule name"/>
+              </StackPanel>
+              <StackPanel Grid.Column="2">
+                <Label Content="_Include regex" Target="{Binding ElementName=IncludeRegexBox}" Padding="0,0,0,2" Foreground="{DynamicResource InkBrush}"/>
+                <TextBox x:Name="IncludeRegexBox" MinHeight="30" Padding="8,4" AutomationProperties.Name="Include regex"/>
+              </StackPanel>
+              <StackPanel Grid.Column="4">
+                <Label Content="_Exclude regex" Target="{Binding ElementName=ExcludeRegexBox}" Padding="0,0,0,2" Foreground="{DynamicResource InkBrush}"/>
+                <TextBox x:Name="ExcludeRegexBox" MinHeight="30" Padding="8,4" AutomationProperties.Name="Exclude regex"/>
+              </StackPanel>
+            </Grid>
+            <ListView x:Name="RuleList" Height="82" Margin="0,8,0,0" Background="{DynamicResource CanvasBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" AutomationProperties.Name="RSS Rules">
+              <ListView.View>
+                <GridView>
+                  <GridViewColumn Header="Rule" Width="130" DisplayMemberBinding="{Binding Name}"/>
+                  <GridViewColumn Header="Include" Width="165" DisplayMemberBinding="{Binding IncludeRegex}"/>
+                  <GridViewColumn Header="Exclude" Width="145" DisplayMemberBinding="{Binding ExcludeRegex}"/>
+                </GridView>
+              </ListView.View>
+            </ListView>
+          </StackPanel>
+        </Border>
+
+        <ListView x:Name="ItemList" Grid.Row="2" Background="{DynamicResource SurfaceBrush}" Foreground="{DynamicResource InkBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" AutomationProperties.Name="Feed items">
+          <ListView.View>
+            <GridView>
+              <GridViewColumn Header="Release title" Width="320">
+                <GridViewColumn.CellTemplate>
+                  <DataTemplate>
+                    <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" ToolTip="{Binding DownloadUrl}"/>
+                  </DataTemplate>
+                </GridViewColumn.CellTemplate>
+              </GridViewColumn>
+              <GridViewColumn Header="Size" Width="80" DisplayMemberBinding="{Binding SizeText}"/>
+              <GridViewColumn Header="State" Width="110" DisplayMemberBinding="{Binding StateText}"/>
+            </GridView>
+          </ListView.View>
+        </ListView>
+      </Grid>
+    </Grid>
+
+    <DockPanel Grid.Row="2" Margin="0,12,0,0">
+      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+        <Button x:Name="DownloadSelectedButton" Content="_Download Selected" Click="DownloadSelected_Click" Style="{StaticResource PrimaryButton}" Margin="0,0,8,0" local:Ui.Icon="{StaticResource IconDownload}"/>
+        <Button Content="_Close" IsCancel="True" Click="Close_Click" MinWidth="84"/>
+      </StackPanel>
+      <TextBlock x:Name="StatusText" Style="{StaticResource Muted}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"/>
+    </DockPanel>
+  </Grid>
+</Window>

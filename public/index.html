@@ -1,182 +1,462 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>N&amp;T - Download manager for Windows</title>
-  <meta name="description" content="N&T is an open-source Windows download manager with a multi-connection HTTP/HTTPS engine, torrent support and a browser extension.">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>N&amp;T — Download Manager for Windows</title>
+  <link rel="icon" href="/favicon.ico">
   <style>
     :root {
-      --bg: #10161f;
-      --panel: #17212e;
-      --ink: #edf3f7;
-      --muted: #a9bac9;
-      --border: #2b3b4e;
-      --accent: #39b995;
-      --accent-ink: #0b1d17;
-      --radius: 6px;
+      color-scheme: light dark;
+      --canvas: #f3f4f6;
+      --surface: #ffffff;
+      --surface-alt: #e8ecef;
+      --ink: #111827;
+      --muted: #4b5563;
+      --border: #d8dee6;
+      --accent: #006c67;
+      --accent-hover: #005854;
+      --accent-soft: #e1f2f0;
+      --on-accent: #ffffff;
     }
 
-    * { box-sizing: border-box; }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --canvas: #171b1e;
+        --surface: #1f252a;
+        --surface-alt: #262d34;
+        --ink: #eef2f5;
+        --muted: #9ba5b0;
+        --border: #2c343c;
+        --accent: #47b5ac;
+        --accent-hover: #3ca39a;
+        --accent-soft: #1b3b38;
+        --on-accent: #111827;
+      }
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+    }
 
     body {
       margin: 0;
-      background: var(--bg);
+      background: var(--canvas);
       color: var(--ink);
-      font: 16px/1.6 "Segoe UI", system-ui, sans-serif;
+      font: 16px/1.6 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif;
+      -webkit-font-smoothing: antialiased;
     }
 
-    a { color: var(--accent); }
-
-    .wrap { max-width: 760px; margin: 0 auto; padding: 0 24px; }
-
-    header {
-      display: flex;
-      align-items: baseline;
-      justify-content: space-between;
-      gap: 16px;
-      flex-wrap: wrap;
-      padding: 28px 0;
-      border-bottom: 1px solid var(--border);
-    }
-
-    .wordmark { font-size: 20px; font-weight: 600; letter-spacing: 0.02em; }
-
-    nav a { margin-left: 18px; color: var(--muted); text-decoration: none; }
-    nav a:hover { color: var(--ink); }
-
-    h1 { font-size: 34px; line-height: 1.25; margin: 56px 0 12px; }
-    h2 { font-size: 22px; margin: 64px 0 12px; }
-    p { margin: 0 0 16px; max-width: 60ch; }
-    .lead { font-size: 18px; color: var(--muted); }
-
-    .actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 28px 0 10px; }
-
-    .button {
-      display: inline-block;
-      padding: 10px 18px;
-      border-radius: var(--radius);
-      font-weight: 600;
+    a {
+      color: var(--accent);
       text-decoration: none;
-      border: 1px solid transparent;
     }
 
-    .button.primary { background: var(--accent); color: var(--accent-ink); }
-    .button.primary:hover { background: #2fa584; }
+    a:hover {
+      text-decoration: underline;
+    }
 
-    .button.secondary { border-color: var(--border); color: var(--ink); }
-    .button.secondary:hover { border-color: var(--muted); }
+    a:focus-visible,
+    button:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
 
-    a:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+    .wrap {
+      max-width: 1020px;
+      margin: 0 auto;
+      padding: 0 24px;
+    }
 
-    .meta { color: var(--muted); font-size: 14px; margin: 0; }
+    .site-nav {
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+    }
 
-    .features {
+    .nav-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+      min-height: 60px;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--ink);
+      font-weight: 700;
+      font-size: 17px;
+      letter-spacing: -0.01em;
+    }
+
+    .brand:hover {
+      text-decoration: none;
+    }
+
+    .brand-mark {
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+      background: var(--accent);
+      color: var(--on-accent);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 22px;
+      font-size: 14px;
+      font-weight: 500;
+    }
+
+    .nav-links a {
+      color: var(--muted);
+    }
+
+    .nav-links a:hover {
+      color: var(--ink);
+    }
+
+    main {
+      padding: 48px 0 64px;
+    }
+
+    .divider {
+      border: 0;
+      border-top: 1px solid var(--border);
+      margin: 44px 0;
+    }
+
+    .hero {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-      gap: 24px 32px;
-      margin: 24px 0 0;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 28px;
+    }
+
+    .hero-copy {
+      max-width: 680px;
+    }
+
+    h1 {
+      margin: 0 0 14px;
+      font-size: clamp(2rem, 4.2vw, 2.75rem);
+      line-height: 1.14;
+      font-weight: 700;
+      letter-spacing: -0.025em;
+    }
+
+    .lead {
+      margin: 0 0 24px;
+      font-size: 18px;
+      line-height: 1.55;
+      color: var(--muted);
+    }
+
+    .cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .btn-primary {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 12px 22px;
+      border-radius: 7px;
+      background: var(--accent);
+      color: var(--on-accent);
+      font-weight: 600;
+      font-size: 15px;
+      border: 1px solid transparent;
+      transition: background-color 0.15s;
+    }
+
+    .btn-primary:hover {
+      background: var(--accent-hover);
+      text-decoration: none;
+    }
+
+    .btn-secondary {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 12px 18px;
+      border-radius: 7px;
+      background: var(--surface);
+      color: var(--ink);
+      font-weight: 600;
+      font-size: 15px;
+      border: 1px solid var(--border);
+      transition: border-color 0.15s, background-color 0.15s;
+    }
+
+    .btn-secondary:hover {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      text-decoration: none;
+    }
+
+    .release-meta {
+      margin: 12px 0 0;
+      font-size: 14px;
+      color: var(--muted);
+    }
+
+    .preview-frame {
+      margin: 8px 0 0;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px;
+    }
+
+    .preview-frame img {
+      display: block;
+      width: 100%;
+      height: auto;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+    }
+
+    section {
+      padding: 0;
+    }
+
+    h2 {
+      margin: 0 0 8px;
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+    }
+
+    .section-intro {
+      margin: 0 0 26px;
+      color: var(--muted);
+      max-width: 640px;
+    }
+
+    .feature-list {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 24px 36px;
+      margin: 0;
       padding: 0;
       list-style: none;
     }
 
-    .features strong { display: block; margin-bottom: 4px; }
-    .features span { color: var(--muted); font-size: 15px; }
+    .feature-list li {
+      padding-top: 14px;
+      border-top: 2px solid var(--accent-soft);
+    }
 
-    ol { padding-left: 20px; }
-    ol li { margin-bottom: 8px; }
+    .feature-list h3 {
+      margin: 0 0 6px;
+      font-size: 17px;
+      font-weight: 600;
+    }
+
+    .feature-list p {
+      margin: 0;
+      font-size: 15px;
+      color: var(--muted);
+    }
+
+    .two-col {
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 32px;
+      align-items: start;
+    }
+
+    .steps {
+      margin: 0;
+      padding-left: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .steps li {
+      padding-left: 4px;
+    }
+
+    .info-panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 20px 22px;
+    }
+
+    .info-panel h3 {
+      margin: 0 0 8px;
+      font-size: 17px;
+      font-weight: 600;
+    }
+
+    .info-panel p {
+      margin: 0 0 12px;
+      font-size: 14.5px;
+      color: var(--muted);
+    }
+
+    .info-panel p:last-child {
+      margin-bottom: 0;
+    }
 
     code {
-      background: var(--panel);
-      border: 1px solid var(--border);
+      font-family: 'Cascadia Mono', Consolas, monospace;
+      font-size: 0.92em;
+      background: var(--surface-alt);
+      padding: 2px 6px;
       border-radius: 4px;
-      padding: 1px 5px;
-      font: 14px/1.5 Consolas, "Courier New", monospace;
     }
 
     footer {
-      margin-top: 72px;
-      padding: 24px 0 40px;
       border-top: 1px solid var(--border);
+      padding: 24px 0 36px;
       color: var(--muted);
       font-size: 14px;
     }
 
-    footer p { max-width: none; }
+    .footer-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    @media (max-width: 760px) {
+      .nav-links {
+        display: none;
+      }
+
+      .feature-list,
+      .two-col {
+        grid-template-columns: 1fr;
+      }
+    }
   </style>
 </head>
 <body>
-  <div class="wrap">
-    <header>
-      <span class="wordmark">N&amp;T</span>
-      <nav>
+  <header class="site-nav">
+    <div class="wrap nav-inner">
+      <a class="brand" href="/">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+            <path d="M8 2v8m0 0L4.75 6.75M8 10l3.25-3.25M3 13.5h10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </span>
+        <span>N&amp;T</span>
+      </a>
+      <nav class="nav-links" aria-label="Main navigation">
         <a href="#features">Features</a>
-        <a href="#extension">Extension</a>
-        <a href="#updates">Updates</a>
+        <a href="#extension">Browser extension</a>
+        <a href="#updates">Updates &amp; trust</a>
         <a href="https://github.com/NovaKohai/N-T">GitHub</a>
       </nav>
-    </header>
+    </div>
+  </header>
 
-    <main>
-      <h1>Download manager for Windows 10 and 11</h1>
-      <p class="lead">
-        An open-source download manager with a multi-connection HTTP/HTTPS engine, torrent support
-        and a browser extension for Chrome, Edge and Brave. Windows 10/11, 64-bit.
-      </p>
-
-      <div class="actions">
-        <a class="button primary" id="download" href="/updates/N&amp;T-Setup.msi">Download for Windows</a>
-        <a class="button secondary" href="https://github.com/NovaKohai/N-T/releases">All releases</a>
+  <main class="wrap">
+    <div class="hero">
+      <div class="hero-copy">
+        <h1>Fast downloads, organized in one clean place.</h1>
+        <p class="lead">N&amp;T speeds up everyday file downloads, captures web videos, and handles torrents on Windows without subscriptions or background bloat.</p>
+        <div class="cta-row">
+          <a id="download" class="btn-primary" href="/updates/N&T-Setup.msi">Download for Windows</a>
+          <a class="btn-secondary" href="https://github.com/NovaKohai/N-T/releases">Release notes</a>
+        </div>
+        <p id="release-meta" class="release-meta">Windows 10 &amp; 11 (64-bit) · Free &amp; MIT Open Source</p>
       </div>
-      <p class="meta" id="release-meta">Latest release</p>
+      <figure class="preview-frame">
+        <img src="/preview.png" width="1200" height="720" alt="N&amp;T main download window showing active transfers, filters, and details panel">
+      </figure>
+    </div>
 
-      <h2 id="features">Features</h2>
-      <ul class="features">
-        <li><strong>Multi-connection engine</strong><span>Parallel ranged requests with automatic fallback to a single stream, resume and speed limits.</span></li>
-        <li><strong>Torrent client</strong><span>Magnet links and .torrent files, with sequential or rarest-first piece picking.</span></li>
-        <li><strong>Browser integration</strong><span>Captures downloads and page media, with a video ribbon that offers the available qualities.</span></li>
-        <li><strong>Schedule and queue</strong><span>Pause, resume, reorder and schedule downloads; bulk import a list of URLs.</span></li>
-        <li><strong>Themes</strong><span>Nine themes plus a custom accent colour, with a contrast-checked palette.</span></li>
-        <li><strong>Verified updates</strong><span>The app checks for releases and verifies the installer SHA-256 before running it.</span></li>
+    <hr class="divider" aria-hidden="true">
+
+    <section id="features">
+      <h2>Built for dependable downloads</h2>
+      <p class="section-intro">Pause anytime, organize finished files automatically, and keep everything under your control.</p>
+      <ul class="feature-list">
+        <li>
+          <h3>Multi-connection acceleration</h3>
+          <p>Splits supported downloads across multiple parallel connections, automatically pauses on strict server limits instead of stalling, and recovers cleanly if your connection drops.</p>
+        </li>
+        <li>
+          <h3>One-click video &amp; batch capture</h3>
+          <p>Detects streaming video, audio-only tracks, and full-page links right from Chrome, Edge, or Brave—including logged-in downloads when cookies are enabled.</p>
+        </li>
+        <li>
+          <h3>Torrents built right in</h3>
+          <p>Open magnet links or <code>.torrent</code> files alongside normal downloads with built-in path protection so every file stays safely inside your chosen folder.</p>
+        </li>
+        <li>
+          <h3>Schedule, verify &amp; customize</h3>
+          <p>Schedule overnight downloads, set per-file speed limits, verify SHA-256 checksums automatically, and pick from 9 high-contrast Light and Dark themes.</p>
+        </li>
       </ul>
+    </section>
 
-      <h2 id="extension">Browser extension</h2>
-      <p>
-        The extension is installed from the app, because Chrome does not allow silent installs of
-        extensions that are not in the Web Store. Windows registrations and the native host are set up
-        by the installer.
-      </p>
-      <ol>
-        <li>Install N&amp;T.</li>
-        <li>Open the browser's extensions page (<code>chrome://extensions</code>, <code>edge://extensions</code> or <code>brave://extensions</code>) and turn on <strong>Developer mode</strong>.</li>
-        <li>Choose <strong>Load unpacked</strong> and select <code>extension\unpacked</code> inside the install folder (default <code>C:\Program Files\N&amp;T</code>).</li>
-      </ol>
+    <hr class="divider" aria-hidden="true">
 
-      <h2 id="updates">Updates</h2>
-      <p>
-        The app checks this server first (<code>GET /api/update</code>) and falls back to GitHub releases.
-        Update metadata, installer URLs and SHA-256 checksums are generated by <code>build-installer.ps1</code>
-        and published with <code>wrangler deploy</code>; see the <a href="https://github.com/NovaKohai/N-T/blob/main/docs/CLOUDFLARE_UPDATES.md">update deployment guide</a>.
-      </p>
-    </main>
+    <section id="extension">
+      <div class="two-col">
+        <div>
+          <h2>Turn on the browser extension</h2>
+          <p class="section-intro">Installed locally with N&amp;T so your browser talks directly to the desktop app—nothing passes through external servers.</p>
+          <ol class="steps">
+            <li>Open the extensions page in Chrome (<code>chrome://extensions</code>) or Edge (<code>edge://extensions</code>).</li>
+            <li>Turn on <strong>Developer mode</strong> using the toggle at the top right.</li>
+            <li>Click <strong>Load unpacked</strong>.</li>
+            <li>Select the <code>extension\unpacked</code> folder inside your N&amp;T install directory.</li>
+          </ol>
+        </div>
+        <aside id="updates" class="info-panel">
+          <h3>Verified updates &amp; open source</h3>
+          <p>N&amp;T checks for new releases directly from the app and verifies every installer against a published <code>SHA-256</code> checksum before opening it.</p>
+          <p>The entire source code is public under the MIT license so anyone can inspect how files, links, and browser messages are handled.</p>
+          <p><a href="https://github.com/NovaKohai/N-T">View source on GitHub →</a></p>
+        </aside>
+      </div>
+    </section>
+  </main>
 
-    <footer>
-      <p>MIT licensed. Source and issue tracker on <a href="https://github.com/NovaKohai/N-T">GitHub</a>.</p>
-    </footer>
-  </div>
+  <footer>
+    <div class="wrap footer-row">
+      <span>N&amp;T · Open-source Windows download manager</span>
+      <span>MIT License · <a href="https://github.com/NovaKohai/N-T">github.com/NovaKohai/N-T</a></span>
+    </div>
+  </footer>
 
   <script>
-    // Fill in the current release from the update endpoint; the static markup above is the fallback.
-    fetch("/api/update")
-      .then((response) => response.ok ? response.json() : null)
-      .then((release) => {
-        if (!release) return;
-        const installer = (release.assets ?? []).find((a) => /\.msi$/i.test(a.name ?? ""));
-        if (installer?.browser_download_url) document.getElementById("download").href = installer.browser_download_url;
-        const size = installer?.size ? ` · ${(installer.size / (1024 * 1024)).toFixed(1)} MB` : "";
-        document.getElementById("release-meta").textContent = `${release.name ?? release.tag_name}${size}`;
-      })
-      .catch(() => {});
+    fetch('/api/update').then(r => r.ok ? r.json() : null).then(d => {
+      if (!d) return;
+      const version = d.version || (typeof d.tag_name === 'string' ? d.tag_name.replace(/^v/i, '') : '');
+      if (!version) return;
+      const msiAsset = Array.isArray(d.assets)
+        ? d.assets.find(a => typeof a?.name === 'string' && /\.msi$/i.test(a.name))
+        : null;
+      const downloadUrl = d.url || msiAsset?.browser_download_url;
+      const meta = document.getElementById('release-meta');
+      const dl = document.getElementById('download');
+      meta.textContent = 'Version ' + version + ' · Windows 10 & 11 (64-bit) · Free & MIT Open Source';
+      dl.textContent = 'Download N&T ' + version + ' for Windows';
+      if (downloadUrl) dl.href = downloadUrl;
+    }).catch(() => {});
   </script>
 </body>
 </html>

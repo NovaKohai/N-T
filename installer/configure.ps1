@@ -27,12 +27,6 @@ if ($Uninstall) {
 }
 
 $utf8 = New-Object Text.UTF8Encoding($false)
-# Remove legacy NeoDM folder if present
-$parentDir = Split-Path $Dir -Parent
-$legacyDir = Join-Path $parentDir 'NeoDM'
-if ($legacyDir -ne $Dir -and (Test-Path -LiteralPath $legacyDir)) {
-  try { Remove-Item -LiteralPath $legacyDir -Recurse -Force -ErrorAction SilentlyContinue } catch {}
-}
 $firefoxExtId = 'neodm@unlimitedera.com'
 [IO.File]::WriteAllText("$Dir\host\bridge-config.json", (@{ extensionId = $ExtId; firefoxExtensionId = $firefoxExtId; appPath = "$Dir\$AppExe" } | ConvertTo-Json), $utf8)
 [IO.File]::WriteAllText("$Dir\host\com.nt.bridge.json", (@{ name = 'com.nt.bridge'; description = 'N&T native download bridge'; path = "$Dir\host\NT.NativeHost.exe"; type = 'stdio'; allowed_origins = @("chrome-extension://$ExtId/") } | ConvertTo-Json), $utf8)

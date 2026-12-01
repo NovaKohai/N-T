@@ -1,4 +1,4 @@
-<Window Style="{StaticResource {x:Type Window}}" x:Class="NT.App.SettingsWindow" Icon="Assets/NT.ico" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:NT.App" Title="Options" Width="650" Height="600" MinWidth="610" MinHeight="560" WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
+<Window Style="{StaticResource {x:Type Window}}" x:Class="NT.App.SettingsWindow" Icon="Assets/NT.ico" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:NT.App" Title="Options" Width="690" Height="640" MinWidth="620" MinHeight="560" WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
   <Window.Resources>
     <Style TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}"><Setter Property="Background" Value="{DynamicResource SurfaceBrush}"/><Setter Property="Foreground" Value="{DynamicResource InkBrush}"/><Setter Property="CaretBrush" Value="{DynamicResource InkBrush}"/><Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/><Setter Property="Padding" Value="8,5"/><Setter Property="MinHeight" Value="32"/><Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/></Style>
     <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}"><Setter Property="MinHeight" Value="32"/></Style>
@@ -49,10 +49,32 @@
         <TextBlock Text="Clipboard" Style="{StaticResource SectionTitle}"/>
         <CheckBox x:Name="ClipboardMonitoring" Content="Monitor clipboard for downloadable _links and torrents" Margin="0,0,0,6"/>
         <TextBlock Text="When copying an address ending with a downloadable file type or a magnet link, N&amp;T prompts you to start the download." Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,20"/>
-        <TextBlock Text="Browser integration" Style="{StaticResource SectionTitle}"/>
-        <TextBlock Text="Chrome extension and native host setup are separate. Live browser integration has not been verified on this machine." Style="{StaticResource Muted}" TextWrapping="Wrap"/>
-        <Button Content="Open Chrome extension _setup help" Click="BrowserSetup_Click" HorizontalAlignment="Left" Margin="0,14,0,12"/>
-        <TextBlock Text="File types and browser capture preferences are configured independently in the extension's Options. N&amp;T does not change those preferences here." Style="{StaticResource Muted}" TextWrapping="Wrap"/>
+        <TextBlock Text="Browser extension" Style="{StaticResource SectionTitle}"/>
+        <TextBlock Text="To capture downloads and page videos automatically, link the N&amp;T extension in Chrome, Edge, or Brave." Style="{StaticResource Muted}" TextWrapping="Wrap"/>
+        <Button Content="Browser extension _setup guide…" Click="BrowserSetup_Click" HorizontalAlignment="Left" Margin="0,12,0,10" local:Ui.Icon="{StaticResource IconExternal}"/>
+        <TextBlock Text="Capture switches and file type filters can be toggled anytime from the extension icon in your browser toolbar." Style="{StaticResource Muted}" TextWrapping="Wrap"/>
+        <TextBlock Text="LinkGrabber &amp; multi-host Debrid" Style="{StaticResource SectionTitle}" Margin="0,20,0,8"/>
+        <CheckBox x:Name="MultiLinkClipboardGrabber" Content="Monitor clipboard for _multiple links (show non-intrusive LinkGrabber cue)" Margin="0,0,0,10"/>
+        <TextBlock Text="Debrid accounts speed up and unlock supported file hosters. Leave a token box blank to keep an already saved encrypted token." Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+        <Grid Margin="0,0,0,8">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="105"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <Grid.RowDefinitions><RowDefinition Height="40"/><RowDefinition Height="40"/><RowDefinition Height="40"/></Grid.RowDefinitions>
+          <Label Content="_Real-Debrid" Target="{Binding ElementName=RealDebridTokenBox}" Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center"/>
+          <PasswordBox x:Name="RealDebridTokenBox" Grid.Column="1" Margin="0,0,8,6" AutomationProperties.Name="Real-Debrid API token"/>
+          <Button x:Name="VerifyRealDebridButton" Grid.Column="2" Content="Verify" Tag="RealDebrid" Click="VerifyDebrid_Click" MinHeight="30" Margin="0,0,0,6"/>
+          <Label Grid.Row="1" Content="_AllDebrid" Target="{Binding ElementName=AllDebridTokenBox}" Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center"/>
+          <PasswordBox x:Name="AllDebridTokenBox" Grid.Row="1" Grid.Column="1" Margin="0,0,8,6" AutomationProperties.Name="AllDebrid API key"/>
+          <Button x:Name="VerifyAllDebridButton" Grid.Row="1" Grid.Column="2" Content="Verify" Tag="AllDebrid" Click="VerifyDebrid_Click" MinHeight="30" Margin="0,0,0,6"/>
+          <Label Grid.Row="2" Content="TorBo_x" Target="{Binding ElementName=TorBoxTokenBox}" Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center"/>
+          <PasswordBox x:Name="TorBoxTokenBox" Grid.Row="2" Grid.Column="1" Margin="0,0,8,6" AutomationProperties.Name="TorBox API token"/>
+          <Button x:Name="VerifyTorBoxButton" Grid.Row="2" Grid.Column="2" Content="Verify" Tag="TorBox" Click="VerifyDebrid_Click" MinHeight="30" Margin="0,0,0,6"/>
+        </Grid>
+        <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
+          <Button x:Name="ClearDebridButton" Content="Clear saved tokens" Click="ClearDebrid_Click" MinHeight="28" Padding="10,4"/>
+          <TextBlock x:Name="DebridStatusText" Style="{StaticResource Muted}" VerticalAlignment="Center" Margin="12,0,0,0" TextWrapping="Wrap" MaxWidth="420" AutomationProperties.LiveSetting="Polite"/>
+        </StackPanel>
+        <Label Content="Archive extraction _passwords (one per line, encrypted locally via Windows DPAPI)" Target="{Binding ElementName=ArchivePasswordsBox}" Foreground="{DynamicResource InkBrush}" Padding="0,0,0,4"/>
+        <TextBox x:Name="ArchivePasswordsBox" AcceptsReturn="True" Height="64" MinHeight="56" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" Padding="8,6" AutomationProperties.Name="Archive extraction passwords"/>
       </StackPanel></ScrollViewer></TabItem>
       <TabItem x:Name="AppearanceTab" Header="_Appearance" local:Ui.Icon="{StaticResource IconPalette}"><ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel Margin="0,0,16,0">
         <TextBlock Text="Theme" Style="{StaticResource SectionTitle}" Margin="0,0,0,6"/>
@@ -74,8 +96,8 @@
         <TextBlock Text="The folder must be writable. It is checked before preferences are saved." Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,16,0,0"/>
         <TextBlock Text="Restart required: new downloads use this destination after restarting N&amp;T. Existing downloads keep their saved paths." Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,16,0,0"/>
         <TextBlock Text="Category folders" Style="{StaticResource SectionTitle}" Margin="0,24,0,0"/>
-        <CheckBox x:Name="EnableCategoryFolders" Content="Organize downloads into category _folders (on by default)" Checked="EnableCategoryFolders_Changed" Unchecked="EnableCategoryFolders_Changed"/>
-        <TextBlock Text="Saves downloads into subfolders of the download folder by file type (Programs, Compressed, Music, Video, Documents). Other files stay in the base folder. Turn off to save everything in one folder." Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,12"/>
+        <CheckBox x:Name="EnableCategoryFolders" Content="Sort downloads into _folders by file type" Checked="EnableCategoryFolders_Changed" Unchecked="EnableCategoryFolders_Changed"/>
+        <TextBlock Text="Automatically places downloads in subfolders (Programs, Compressed, Music, Video, Documents) inside your base folder. Turn off to save everything in one folder." Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,12"/>
         <Grid x:Name="CategoryGrid" IsEnabled="False"><Grid.ColumnDefinitions><ColumnDefinition Width="140"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><Grid.RowDefinitions><RowDefinition Height="38"/><RowDefinition Height="38"/><RowDefinition Height="38"/><RowDefinition Height="38"/><RowDefinition Height="38"/></Grid.RowDefinitions>
           <Label Content="_Programs" Target="{Binding ElementName=ProgramsFolder}" Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center"/><TextBox x:Name="ProgramsFolder" Grid.Column="1" Margin="0,0,0,6" AutomationProperties.Name="Programs folder"/>
           <Label Grid.Row="1" Content="_Compressed" Target="{Binding ElementName=CompressedFolder}" Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center"/><TextBox x:Name="CompressedFolder" Grid.Row="1" Grid.Column="1" Margin="0,0,0,6" AutomationProperties.Name="Compressed folder"/>
@@ -86,15 +108,15 @@
         <TextBlock Text="Use relative paths (e.g., 'Programs') or absolute paths. Files not matching any category go to the base download folder." Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,8,0,0"/>
       </StackPanel></ScrollViewer></TabItem>
       <TabItem Header="_Downloads" local:Ui.Icon="{StaticResource IconDownload}"><ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel Margin="0,0,16,0">
-        <GroupBox x:Name="ConnectionsGroup" Header="Connections" Padding="12,10" Margin="0,0,0,24" Foreground="{DynamicResource InkBrush}" BorderBrush="{DynamicResource BorderBrush}"><StackPanel>
+        <GroupBox x:Name="ConnectionsGroup" Header="Connections" Padding="12,10" Margin="0,0,0,22" Foreground="{DynamicResource InkBrush}" BorderBrush="{DynamicResource BorderBrush}"><StackPanel>
         <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="100"/></Grid.ColumnDefinitions><Grid.RowDefinitions><RowDefinition Height="44"/><RowDefinition Height="44"/><RowDefinition Height="44"/><RowDefinition Height="44"/></Grid.RowDefinitions>
-          <Label Content="Maximum _segments per file (1 to 32)" Target="{Binding ElementName=Segments}" Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center"/><TextBox x:Name="Segments" Grid.Column="1" TextAlignment="Right" Margin="0,0,0,6" AutomationProperties.Name="Maximum segments"/>
-          <Label Grid.Row="1" Content="Concurrent _downloads (1 to 16)" Target="{Binding ElementName=Concurrent}" Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center"/><TextBox x:Name="Concurrent" Grid.Row="1" Grid.Column="1" TextAlignment="Right" Margin="0,0,0,6" AutomationProperties.Name="Concurrent downloads"/>
-          <Label Grid.Row="2" Content="_Retries (0 to 8)" Target="{Binding ElementName=Retries}" Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center"/><TextBox x:Name="Retries" Grid.Row="2" Grid.Column="1" TextAlignment="Right" Margin="0,0,0,6" AutomationProperties.Name="Retry count"/>
-          <Label Grid.Row="3" Content="Request _timeout in seconds (1 to 300)" Target="{Binding ElementName=Timeout}" Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center"/><TextBox x:Name="Timeout" Grid.Row="3" Grid.Column="1" TextAlignment="Right" Margin="0,0,0,6" AutomationProperties.Name="Request timeout seconds"/>
+          <Label Content="Connections _per file (1 to 32)" Target="{Binding ElementName=Segments}" Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center" ToolTip="Parallel parts used to accelerate each HTTP download"/><TextBox x:Name="Segments" Grid.Column="1" TextAlignment="Right" Margin="0,0,0,6" AutomationProperties.Name="Maximum segments"/>
+          <Label Grid.Row="1" Content="Simultaneous _downloads (1 to 16)" Target="{Binding ElementName=Concurrent}" Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center"/><TextBox x:Name="Concurrent" Grid.Row="1" Grid.Column="1" TextAlignment="Right" Margin="0,0,0,6" AutomationProperties.Name="Concurrent downloads"/>
+          <Label Grid.Row="2" Content="_Retry attempts on failure (0 to 8)" Target="{Binding ElementName=Retries}" Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center"/><TextBox x:Name="Retries" Grid.Row="2" Grid.Column="1" TextAlignment="Right" Margin="0,0,0,6" AutomationProperties.Name="Retry count"/>
+          <Label Grid.Row="3" Content="Connection _timeout in seconds (1 to 300)" Target="{Binding ElementName=Timeout}" Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center"/><TextBox x:Name="Timeout" Grid.Row="3" Grid.Column="1" TextAlignment="Right" Margin="0,0,0,6" AutomationProperties.Name="Request timeout seconds"/>
         </Grid>
-          <CheckBox x:Name="DynamicSegmentation" Content="Enable d_ynamic segmentation" Margin="0,8,0,8"/>
-          <TextBlock Text="Restart required: connection changes take effect the next time N&amp;T starts. Running downloads are not modified." Style="{StaticResource Muted}" TextWrapping="Wrap"/>
+          <CheckBox x:Name="DynamicSegmentation" Content="Enable _smart dynamic splitting" Margin="0,8,0,8" ToolTip="Splits remaining file parts across faster connections automatically"/>
+          <TextBlock Text="New downloads and restarted transfers use these limits. Takes full effect after restarting N&amp;T." Style="{StaticResource Muted}" TextWrapping="Wrap"/>
         </StackPanel></GroupBox>
         <GroupBox Header="Bandwidth schedule" Padding="12,10" Margin="0,0,0,24" Foreground="{DynamicResource InkBrush}" BorderBrush="{DynamicResource BorderBrush}"><StackPanel>
           <CheckBox x:Name="BandwidthScheduleEnabled" Content="Enable _bandwidth limit schedule" Margin="0,0,0,10" Checked="BandwidthSchedule_Toggled" Unchecked="BandwidthSchedule_Toggled"/>
@@ -110,19 +132,19 @@
           </Grid>
           <TextBlock Text="Applies the scheduled speed limit during the specified hours every day. Automatically unthrottles outside the window." Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,6,0,0"/>
         </StackPanel></GroupBox>
-        <TextBlock Text="When a download finishes" Style="{StaticResource SectionTitle}"/>
+        <TextBlock Text="Notifications &amp; post-download" Style="{StaticResource SectionTitle}"/>
         <CheckBox x:Name="CompletionDialog" Content="Show download _completion dialog"/>
         <CheckBox x:Name="CompletionToast" Content="Show desktop _toast notification"/>
         <CheckBox x:Name="CompletionSound" Content="Play completion _sound"/>
         <CheckBox x:Name="CapturedProgress" Content="Show _progress window for captured downloads"/>
         <CheckBox x:Name="ProgressOnCompletion" Content="_Open the download window when a download finishes"/>
-        <CheckBox x:Name="AutoExtractZip" Content="Auto-_extract ZIP archives after download"/>
-        <TextBlock Text="These preferences apply to downloads that finish after you save." Style="{StaticResource Muted}" TextWrapping="Wrap"/>
-        <TextBlock Text="Completion" Style="{StaticResource SectionTitle}" Margin="0,24,0,10"/>
+        <CheckBox x:Name="AutoExtractZip" Content="Auto-_extract completed archives (.zip, .rar, .7z, .tar)"/>
+        <TextBlock Text="Applies to downloads that finish after you save." Style="{StaticResource Muted}" TextWrapping="Wrap"/>
+        <TextBlock Text="After all downloads finish" Style="{StaticResource SectionTitle}" Margin="0,24,0,10"/>
         <Label Content="When _all downloads finish" Target="{Binding ElementName=FinishAction}" Foreground="{DynamicResource InkBrush}" Padding="0,0,0,6"/>
         <ComboBox x:Name="FinishAction" HorizontalAlignment="Left" MinWidth="260" AutomationProperties.Name="When all downloads finish" SelectionChanged="FinishAction_Changed"/>
         <TextBlock x:Name="FinishDescription" Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,8,0,12"/>
-        <CheckBox x:Name="FinishForce" Content="_Force close apps (turn off and restart only)"/>
+        <CheckBox x:Name="FinishForce" Content="_Force close open apps (for Shut down or Restart)"/>
         <CheckBox x:Name="FinishIgnoreScheduled" Content="Act even if a _scheduled download is still waiting"/>
         <CheckBox x:Name="RunProgramEnabled" Content="Also run a _program when downloads finish" Checked="RunProgram_Changed" Unchecked="RunProgram_Changed" Margin="0,0,0,6"/>
         <Grid x:Name="RunProgramGrid" IsEnabled="False" Margin="0,0,0,6"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -158,8 +180,8 @@
         <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="100"/></Grid.ColumnDefinitions><Grid.RowDefinitions><RowDefinition Height="44"/><RowDefinition Height="44"/><RowDefinition Height="44"/><RowDefinition Height="44"/></Grid.RowDefinitions>
           <Label Content="Listen _port (1 to 65535)" Target="{Binding ElementName=TorrentPort}" Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center"/><TextBox x:Name="TorrentPort" Grid.Column="1" TextAlignment="Right" Margin="0,0,0,6" AutomationProperties.Name="Torrent listen port"/>
           <Label Grid.Row="1" Content="Maximum _connections (1 to 10000)" Target="{Binding ElementName=TorrentConnections}" Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center"/><TextBox x:Name="TorrentConnections" Grid.Row="1" Grid.Column="1" TextAlignment="Right" Margin="0,0,0,6" AutomationProperties.Name="Torrent maximum connections"/>
-          <Label Grid.Row="2" Content="Global download limit in KiB/s (0 = unlimited)" Target="{Binding ElementName=TorrentDown}" Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center"/><TextBox x:Name="TorrentDown" Grid.Row="2" Grid.Column="1" TextAlignment="Right" Margin="0,0,0,6" AutomationProperties.Name="Torrent download limit"/>
-          <Label Grid.Row="3" Content="Global upload limit in KiB/s (0 = unlimited)" Target="{Binding ElementName=TorrentUp}" Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center"/><TextBox x:Name="TorrentUp" Grid.Row="3" Grid.Column="1" TextAlignment="Right" Margin="0,0,0,6" AutomationProperties.Name="Torrent upload limit"/>
+          <Label Grid.Row="2" Content="Download speed limit in KB/s (0 = unlimited)" Target="{Binding ElementName=TorrentDown}" Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center" ToolTip="Measured in KiB/s (1024 bytes/sec)"/><TextBox x:Name="TorrentDown" Grid.Row="2" Grid.Column="1" TextAlignment="Right" Margin="0,0,0,6" AutomationProperties.Name="Torrent download limit"/>
+          <Label Grid.Row="3" Content="Upload speed limit in KB/s (0 = unlimited)" Target="{Binding ElementName=TorrentUp}" Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center" ToolTip="Measured in KiB/s (1024 bytes/sec)"/><TextBox x:Name="TorrentUp" Grid.Row="3" Grid.Column="1" TextAlignment="Right" Margin="0,0,0,6" AutomationProperties.Name="Torrent upload limit"/>
         </Grid>
         <CheckBox x:Name="TorrentDht" Content="Use _DHT (trackerless peer discovery)" Margin="0,8,0,8"/>
         <CheckBox x:Name="TorrentPex" Content="Use peer e_xchange (PeX)" Margin="0,0,0,8"/>
@@ -170,7 +192,32 @@
         <TextBlock Text="Seeding" Style="{StaticResource SectionTitle}" Margin="0,22,0,10"/>
         <RadioButton x:Name="SeedKeep" Content="_Keep seeding until I stop the torrent (default)" GroupName="SeedMode" Margin="0,0,0,8"/>
         <StackPanel Orientation="Horizontal"><RadioButton x:Name="SeedStop" Content="Stop seeding when the share _ratio reaches" GroupName="SeedMode" VerticalAlignment="Center"/><TextBox x:Name="TorrentSeedRatio" Width="70" TextAlignment="Right" Margin="10,0,0,0" AutomationProperties.Name="Seed ratio limit"/></StackPanel>
-        <TextBlock Text="Seeding torrents never count as active downloads for When all downloads finish. Ratio counts data sent versus received since the torrent last started. Network changes apply immediately after saving." Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,12,0,0"/>
+        <TextBlock Text="Seeding torrents never count as active downloads for When all downloads finish. Ratio counts data sent versus received cumulatively. Network changes apply immediately after saving." Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,12,0,16"/>
+        <TextBlock Text="Queue, cache &amp; network hardening" Style="{StaticResource SectionTitle}" Margin="0,4,0,10"/>
+        <Grid Margin="0,0,0,10">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="100"/></Grid.ColumnDefinitions>
+          <Grid.RowDefinitions><RowDefinition Height="42"/><RowDefinition Height="42"/><RowDefinition Height="42"/></Grid.RowDefinitions>
+          <Label Content="Max active _downloading torrents (0 = unlimited)" Target="{Binding ElementName=TorrentMaxActiveDownloads}" Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center"/>
+          <TextBox x:Name="TorrentMaxActiveDownloads" Grid.Column="1" TextAlignment="Right" Margin="0,0,0,6" AutomationProperties.Name="Max active downloading torrents"/>
+          <Label Grid.Row="1" Content="Max active _seeding torrents (0 = unlimited)" Target="{Binding ElementName=TorrentMaxActiveSeeds}" Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center"/>
+          <TextBox x:Name="TorrentMaxActiveSeeds" Grid.Row="1" Grid.Column="1" TextAlignment="Right" Margin="0,0,0,6" AutomationProperties.Name="Max active seeding torrents"/>
+          <Label Grid.Row="2" Content="Disk read/write _cache in MiB (0 to 512)" Target="{Binding ElementName=TorrentDiskCacheMiB}" Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center"/>
+          <TextBox x:Name="TorrentDiskCacheMiB" Grid.Row="2" Grid.Column="1" TextAlignment="Right" Margin="0,0,0,6" AutomationProperties.Name="Torrent disk cache MiB"/>
+        </Grid>
+        <CheckBox x:Name="TorrentMoveCompletedCheck" Content="Move _completed torrents to another folder automatically" Checked="TorrentMoveCompleted_Changed" Unchecked="TorrentMoveCompleted_Changed" Margin="0,4,0,6"/>
+        <Grid x:Name="TorrentCompletedGrid" Margin="0,0,0,12" IsEnabled="False">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <TextBox x:Name="TorrentCompletedFolderBox" AutomationProperties.Name="Completed torrent folder"/>
+          <Button Grid.Column="1" Content="Browse…" Click="BrowseTorrentCompleted_Click" Margin="8,0,0,0" local:Ui.Icon="{StaticResource IconFolder}"/>
+        </Grid>
+        <Label Content="Bind network _interface IP (blank = any interface)" Target="{Binding ElementName=TorrentBindIpBox}" Foreground="{DynamicResource InkBrush}" Padding="0,0,0,4"/>
+        <TextBox x:Name="TorrentBindIpBox" Margin="0,0,0,10" AutomationProperties.Name="Torrent bind IP address"/>
+        <Label Content="Peer IP _blocklist file (.p2p, .txt CIDR list)" Target="{Binding ElementName=TorrentBlocklistPathBox}" Foreground="{DynamicResource InkBrush}" Padding="0,0,0,4"/>
+        <Grid Margin="0,0,0,4">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <TextBox x:Name="TorrentBlocklistPathBox" AutomationProperties.Name="Torrent peer IP blocklist path"/>
+          <Button Grid.Column="1" Content="Browse…" Click="BrowseBlocklist_Click" Margin="8,0,0,0" local:Ui.Icon="{StaticResource IconFolder}"/>
+        </Grid>
       </StackPanel></ScrollViewer></TabItem>
     </TabControl>
     <TextBlock x:Name="ErrorText" Grid.Row="1" Foreground="{DynamicResource ErrorBrush}" TextWrapping="Wrap" Margin="0,12,0,0" AutomationProperties.LiveSetting="Assertive"/>

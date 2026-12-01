@@ -18,6 +18,8 @@ public partial class AddDownloadWindow : Window
     public bool StartImmediately { get; private set; } = true;
     public int? DesiredConcurrency { get; private set; }
 
+    public string SelectedQueueId => (QueueCombo?.SelectedItem as ComboBoxItem)?.Tag as string ?? DownloadManager.MainQueueId;
+
     public async Task<IReadOnlyList<DownloadJob>> AddAllToAsync(DownloadManager manager, bool startPaused = false)
     {
         var requests = BatchRequests ?? (Request is not null ? [Request] : throw new InvalidOperationException("Validate the download first."));
@@ -33,7 +35,9 @@ public partial class AddDownloadWindow : Window
                     if (!startPaused)
                     {
                         if (ScheduledAt.HasValue) manager.Schedule(job.Id, ScheduledAt.Value);
-                        else manager.Resume(job.Id);
+                        else if (req.QueueId is null) manager.Resume(job.Id);
+                        else if (manager.Queues.FirstOrDefault(q => string.Equals(q.Id, req.QueueId, StringComparison.Ordinal)) is { IsRunning: true })
+                            manager.StartQueue(req.QueueId);
                     }
                 }
                 catch
@@ -56,7 +60,13 @@ public partial class AddDownloadWindow : Window
     private readonly IEnumerable<DownloadJob>? _existingJobs;
     private readonly string _defaultDownloadDirectory;
     private readonly Func<string, string>? _pathResolver;
+    private readonly Func<string, CancellationToken, Task<NameProbeResult?>>? _probe;
+    private CancellationTokenSource? _probeCts;
+    private string? _autoSuggestedName;
+    private bool _confirmedAutoName;
     private bool _pathEdited;
+    private bool _nameEdited;
+    private bool _qualityEdited;
     private bool _programmatic;
     private DownloadJob? _duplicateMatch;
 
@@ -65,14 +75,19 @@ public partial class AddDownloadWindow : Window
         int? currentConcurrency = null,
         IEnumerable<DownloadJob>? existingJobs = null,
         string? defaultDownloadDirectory = null,
-        Func<string, string>? pathResolver = null)
+        Func<string, string>? pathResolver = null,
+        Func<string, CancellationToken, Task<NameProbeResult?>>? probe = null,
+        IEnumerable<DownloadQueueSnapshot>? availableQueues = null,
+        string? defaultQueueId = null)
     {
         _existingJobs = existingJobs;
         _defaultDownloadDirectory = !string.IsNullOrWhiteSpace(defaultDownloadDirectory)
             ? defaultDownloadDirectory
             : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
         _pathResolver = pathResolver;
+        _probe = probe;
         InitializeComponent();
+        PopulateQueues(availableQueues, defaultQueueId);
         UrlInput.Text = initialUrl;
         UpdateDefaultPath();
         if (currentConcurrency.HasValue)
@@ -90,14 +105,78 @@ public partial class AddDownloadWindow : Window
         NameInput.TextChanged += (_, _) =>
         {
             if (!_programmatic)
+            {
+                _nameEdited = true;
                 UpdateDefaultPath();
+            }
         };
         PathInput.TextChanged += (_, _) =>
         {
             if (!_programmatic)
                 _pathEdited = true;
         };
-        Loaded += (_, _) => { UrlInput.Focus(); UrlInput.SelectAll(); };
+        Closed += (_, _) => _probeCts?.Cancel();
+        UpdateMediaOptions();
+        Loaded += (_, _) =>
+        {
+            UrlInput.Focus();
+            UrlInput.SelectAll();
+            ScheduleUrlProbe(UrlInput.Text.Trim(), delayMs: 10);
+        };
+    }
+
+    private void ScheduleUrlProbe(string rawUrl, int delayMs = 220)
+    {
+        _probeCts?.Cancel();
+        if (_probe is null || string.IsNullOrWhiteSpace(rawUrl) || UrlPatternExpander.HasPattern(rawUrl) || DownloadManager.IsYoutubeUrl(rawUrl))
+            return;
+        if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
+            return;
+
+        var cts = _probeCts = new CancellationTokenSource();
+        _ = ProbeUrlDebouncedAsync(uri, delayMs, cts);
+    }
+
+    private async Task ProbeUrlDebouncedAsync(Uri uri, int delayMs, CancellationTokenSource cts)
+    {
+        try
+        {
+            await Task.Delay(delayMs, cts.Token);
+            var seen = await _probe!(uri.AbsoluteUri, cts.Token);
+            if (cts.IsCancellationRequested || seen is null) return;
+
+            var resolved = FileNameResolver.Resolve(uri, null, null, seen);
+            bool usefulSuggestion = resolved.Source != NameSource.Fallback &&
+                !FileNameResolver.LooksRandom(Path.GetFileNameWithoutExtension(resolved.Name));
+            if (usefulSuggestion && !_nameEdited && (string.IsNullOrWhiteSpace(NameInput.Text) || string.Equals(NameInput.Text.Trim(), _autoSuggestedName, StringComparison.Ordinal)))
+            {
+                _programmatic = true;
+                try
+                {
+                    NameInput.Text = resolved.Name;
+                    _autoSuggestedName = resolved.Name;
+                    _confirmedAutoName = seen.Status is >= 200 and < 300 &&
+                        (FileNameResolver.FromContentDisposition(seen.ContentDisposition) is not null ||
+                         (resolved.HasExtension && !(seen.ContentType?.Contains("text/html", StringComparison.OrdinalIgnoreCase) ?? false)));
+                }
+                finally { _programmatic = false; }
+                UpdateDefaultPath();
+            }
+
+            if (PatternHint is not null && !cts.IsCancellationRequested)
+            {
+                var infoParts = new List<string>();
+                if (usefulSuggestion) infoParts.Add($"Detected: {resolved.Name}");
+                if (seen.Length is > 0) infoParts.Add(DownloadRow.FormatBytes(seen.Length.Value));
+                if (infoParts.Count > 0)
+                {
+                    PatternHint.Text = string.Join(" · ", infoParts);
+                    PatternHint.Visibility = Visibility.Visible;
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { }
     }
 
     private void UpdateDefaultPath()
@@ -115,12 +194,18 @@ public partial class AddDownloadWindow : Window
                     if (rawUrl.Contains("youtube.com", StringComparison.OrdinalIgnoreCase) ||
                         rawUrl.Contains("youtu.be", StringComparison.OrdinalIgnoreCase))
                     {
-                        candidateName = "video.mp4";
+                        string qTag = QualityCombo?.SelectedItem is ComboBoxItem qi && qi.Tag is string qt
+                            ? qt
+                            : YtDlpFormatHelper.NormalizeQuality(null, rawUrl);
+                        candidateName = qTag == YtDlpFormatHelper.QualityMp3 ? "audio.mp3"
+                            : qTag == YtDlpFormatHelper.QualityM4a ? "audio.m4a"
+                            : "video.mp4";
                     }
                     else
                     {
                         var uri = new Uri(rawUrl);
-                        candidateName = Path.GetFileName(uri.LocalPath);
+                        var prelim = FileNameResolver.Resolve(uri, null, null, null);
+                        candidateName = prelim.Source == NameSource.Fallback ? "" : prelim.Name;
                     }
                 }
                 catch { }
@@ -232,6 +317,7 @@ public partial class AddDownloadWindow : Window
     private void UrlInput_TextChanged(object sender, TextChangedEventArgs e)
     {
         UpdateDefaultPath();
+        UpdateMediaOptions();
         if (PatternHint is null) return;
         string text = UrlInput.Text.Trim();
         if (UrlPatternExpander.HasPattern(text))
@@ -252,12 +338,118 @@ public partial class AddDownloadWindow : Window
         }
         if (HostLinkResolver.CanResolve(text))
         {
-            PatternHint.Text = "File host link detected (datanodes.to / fuckingfast.co): will resolve to direct download link.";
+            PatternHint.Text = "Supported hoster/platform link detected — resolving accurate file name and download metadata…";
             PatternHint.Visibility = Visibility.Visible;
+            ScheduleUrlProbe(text);
+            CheckDuplicate(text);
             return;
         }
         PatternHint.Visibility = Visibility.Collapsed;
         CheckDuplicate(text);
+        ScheduleUrlProbe(text);
+    }
+
+    private void QualityCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsInitialized || UrlInput is null) return;
+        if (!_programmatic) _qualityEdited = true;
+        string rawUrl = UrlInput?.Text?.Trim() ?? "";
+        bool isYt = DownloadManager.IsYoutubeUrl(rawUrl);
+        UpdateFfmpegWarning(isYt);
+
+        if (isYt && !_nameEdited && NameInput is not null && QualityCombo.SelectedItem is ComboBoxItem item && item.Tag is string tag)
+        {
+            _programmatic = true;
+            try
+            {
+                if (tag == "mp3") NameInput.Text = "audio.mp3";
+                else if (tag == "m4a") NameInput.Text = "audio.m4a";
+                else NameInput.Text = "video.mp4";
+            }
+            finally
+            {
+                _programmatic = false;
+            }
+            UpdateDefaultPath();
+        }
+    }
+
+    private void UpdateMediaOptions()
+    {
+        string rawUrl = UrlInput?.Text?.Trim() ?? "";
+        bool isYt = DownloadManager.IsYoutubeUrl(rawUrl);
+        if (MediaOptionsPanel is not null)
+        {
+            MediaOptionsPanel.Visibility = isYt ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (isYt && !_qualityEdited && QualityCombo is not null)
+        {
+            string urlQuality = YtDlpFormatHelper.NormalizeQuality(null, rawUrl);
+            _programmatic = true;
+            try
+            {
+                foreach (ComboBoxItem item in QualityCombo.Items)
+                {
+                    if (string.Equals(item.Tag as string, urlQuality, StringComparison.OrdinalIgnoreCase))
+                    {
+                        QualityCombo.SelectedItem = item;
+                        break;
+                    }
+                }
+            }
+            finally { _programmatic = false; }
+        }
+        UpdateFfmpegWarning(isYt);
+        if (isYt && !_nameEdited && NameInput is not null)
+        {
+            _programmatic = true;
+            try
+            {
+                string tag = QualityCombo?.SelectedItem is ComboBoxItem item && item.Tag is string t ? t : "best";
+                NameInput.Text = tag == "mp3" ? "audio.mp3" : tag == "m4a" ? "audio.m4a" : "video.mp4";
+            }
+            finally
+            {
+                _programmatic = false;
+            }
+        }
+    }
+
+    private void UpdateFfmpegWarning(bool isYt)
+    {
+        if (FfmpegWarningCard is null) return;
+        if (!isYt)
+        {
+            FfmpegWarningCard.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        string tag = QualityCombo?.SelectedItem is ComboBoxItem item && item.Tag is string t ? t : "best";
+        var opts = YtDlpFormatHelper.GetFormatOptions(tag, null);
+        bool hasFfmpeg = !string.IsNullOrEmpty(DownloadManager.FindFfmpeg());
+
+        bool show = opts.RequiresFfmpeg && !hasFfmpeg;
+        FfmpegWarningCard.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (show && FfmpegWarningDetails is not null)
+        {
+            if (opts.IsExtractAudioMp3)
+                FfmpegWarningDetails.Text = "FFmpeg is needed to convert YouTube audio to MP3. Without it, select Audio (.m4a) to download without transcoding, or install FFmpeg.";
+            else
+                FfmpegWarningDetails.Text = "FFmpeg is needed to merge separate 1080p/4K streams. Without it, select 720p or install FFmpeg.";
+        }
+    }
+
+    private void PopulateQueues(IEnumerable<DownloadQueueSnapshot>? availableQueues, string? defaultQueueId)
+    {
+        var items = (availableQueues ?? [new DownloadQueueSnapshot(DownloadManager.MainQueueId, "Main download queue", true, false, 1, DownloadQueueSchedule.Empty, "None", false, [])]).ToList();
+        string targetId = string.IsNullOrWhiteSpace(defaultQueueId) ? DownloadManager.MainQueueId : defaultQueueId;
+        int selectedIdx = 0;
+        for (int i = 0; i < items.Count; i++)
+        {
+            QueueCombo.Items.Add(new ComboBoxItem { Content = items[i].Name, Tag = items[i].Id });
+            if (string.Equals(items[i].Id, targetId, StringComparison.Ordinal)) selectedIdx = i;
+        }
+        if (QueueCombo.Items.Count > 0) QueueCombo.SelectedIndex = selectedIdx;
     }
 
     private async void DownloadLater_Click(object sender, RoutedEventArgs e)
@@ -304,6 +496,12 @@ public partial class AddDownloadWindow : Window
                 return;
             }
 
+            string? selectedQuality = null;
+            if (DownloadManager.IsYoutubeUrl(url) && QualityCombo?.SelectedItem is ComboBoxItem qItem && qItem.Tag is string qTag)
+            {
+                selectedQuality = qTag;
+            }
+
             if (UrlPatternExpander.HasPattern(url))
             {
                 var expanded = UrlPatternExpander.Expand(url);
@@ -327,7 +525,8 @@ public partial class AddDownloadWindow : Window
                     {
                         throw new FormatException("The save folder cannot be used: " + ex.Message);
                     }
-                    BatchRequests = expanded.Select(u => new DownloadRequest(u, TargetDirectory: _pathEdited ? batchSave : null)).ToList();
+                    string? qId = StartImmediately ? null : SelectedQueueId;
+                    BatchRequests = expanded.Select(u => new DownloadRequest(u, TargetDirectory: _pathEdited ? batchSave : null, Quality: selectedQuality, QueueId: qId)).ToList();
                     Request = BatchRequests[0];
                     Finish();
                     return;
@@ -336,6 +535,7 @@ public partial class AddDownloadWindow : Window
 
             NativeBridge.ValidateUrl(url);
 
+            string? hostResolvedName = null;
             if (HostLinkResolver.CanResolve(url))
             {
                 ValidationError.Text = "Resolving host link…";
@@ -343,7 +543,13 @@ public partial class AddDownloadWindow : Window
                 if (DownloadLaterButton is not null) DownloadLaterButton.IsEnabled = false;
                 try
                 {
-                    url = await HostLinkResolver.ResolveAsync(url).ConfigureAwait(true);
+                    var probeResult = await HostLinkResolver.ProbeAsync(url).ConfigureAwait(true);
+                    if (probeResult.Status == LinkStatus.Offline)
+                        throw new FormatException(probeResult.Error ?? "This file was not found on the host.");
+                    if (probeResult.Status == LinkStatus.Online && !string.IsNullOrWhiteSpace(probeResult.DirectUrl))
+                        url = probeResult.DirectUrl;
+                    if (!string.IsNullOrWhiteSpace(probeResult.FileName))
+                        hostResolvedName = probeResult.FileName;
                 }
                 finally
                 {
@@ -353,6 +559,8 @@ public partial class AddDownloadWindow : Window
             }
 
             string name = NameInput.Text.Trim();
+            if (name.Length == 0 && !string.IsNullOrWhiteSpace(hostResolvedName))
+                name = DownloadFileNames.Sanitize(hostResolvedName);
             if (name.Length > 0 && (name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || name is "." or ".." || name.EndsWith('.') || name.EndsWith(' ')))
                 throw new FormatException("Use a file name without folder paths or invalid characters.");
             string savePath = PathInput.Text.Trim();
@@ -371,7 +579,8 @@ public partial class AddDownloadWindow : Window
             inOptions = false;
             string? expectedHash = ChecksumInput is not null && !string.IsNullOrWhiteSpace(ChecksumInput.Text) ? ChecksumInput.Text.Trim() : null;
             string? hashAlgo = ChecksumAlgo?.SelectedItem is ComboBoxItem algoItem && algoItem.Tag is string a ? a : "SHA256";
-            Request = new DownloadRequest(url, name.Length == 0 ? null : name, ExpectedHash: expectedHash, HashAlgorithm: hashAlgo, TargetDirectory: _pathEdited ? savePath : null);
+            bool autoName = name.Length == 0 || (!_nameEdited && string.Equals(name, _autoSuggestedName, StringComparison.Ordinal) && !_confirmedAutoName);
+            Request = new DownloadRequest(url, name.Length == 0 ? null : name, AutoName: autoName, ExpectedHash: expectedHash, HashAlgorithm: hashAlgo, TargetDirectory: _pathEdited ? savePath : null, Quality: selectedQuality, QueueId: StartImmediately ? null : SelectedQueueId);
             Finish();
         }
         catch (TorrentRejectedException ex) { ValidationError.Text = ex.Message; UpdateLayout(); ValidationError.BringIntoView(); }

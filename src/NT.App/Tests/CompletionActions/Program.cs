@@ -469,5 +469,40 @@ internal static class CompletionActionTests
         }
         Check(caughtZipSlip, "Extract: Zip-Slip path traversal was caught and rejected");
         Check(!File.Exists(Path.Combine(archiveDir, "escaped.txt")), "Extract: escaped file was never written outside destination");
+
+        // Multi-volume split (.zip.001 + .zip.002 via ConcatenatedReadStream) + Tar.Gz + Zip-bomb + missing-part checks
+        var allZipBytes = File.ReadAllBytes(zipPath);
+        int splitPoint = allZipBytes.Length / 2;
+        string split1 = Path.Combine(archiveDir, "splitpack.zip.001");
+        string split2 = Path.Combine(archiveDir, "splitpack.zip.002");
+        File.WriteAllBytes(split2, allZipBytes[splitPoint..]);
+        Check(!ArchiveExtractor.AreAllVolumesPresent(split2), "Split: missing .001 reports incomplete volumes");
+        File.WriteAllBytes(split1, allZipBytes[..splitPoint]);
+        Check(ArchiveExtractor.IsSupportedArchive(split1) && ArchiveExtractor.AreAllVolumesPresent(split1), "Split: .zip.001 + .002 complete");
+        var splitDest = Path.Combine(archiveDir, "split-out");
+        var splitResult = ArchiveExtractor.ExtractArchive(split1, splitDest);
+        Check(splitResult.ExtractedFiles == 2 && File.ReadAllText(Path.Combine(splitDest, "hello.txt")) == "Hello World", "Split: ConcatenatedReadStream extracted all split files intact");
+        Check(File.Exists(split1) && File.Exists(split2), "Split: source volume files retained after extraction");
+
+        // Tar.Gz support
+        string tgzPath = Path.Combine(archiveDir, "bundle.tar.gz");
+        using (var tgzFs = File.Create(tgzPath))
+        using (var gz = new System.IO.Compression.GZipStream(tgzFs, System.IO.Compression.CompressionMode.Compress))
+        using (var tw = SharpCompress.Writers.WriterFactory.OpenWriter(gz, SharpCompress.Common.ArchiveType.Tar, new SharpCompress.Writers.WriterOptions(SharpCompress.Common.CompressionType.None)))
+        {
+            using var ms = new MemoryStream("TarData-OK"u8.ToArray());
+            tw.Write("folder/data.txt", ms, DateTime.Now);
+        }
+        Check(ArchiveExtractor.IsSupportedArchive(tgzPath), "TarGz: supported archive recognized");
+        var tgzDest = Path.Combine(archiveDir, "tgz-out");
+        var tgzRes = ArchiveExtractor.ExtractArchive(tgzPath, tgzDest);
+        Check(tgzRes.ExtractedFiles == 1 && File.ReadAllText(Path.Combine(tgzDest, "folder", "data.txt")) == "TarData-OK", "TarGz: extracted cleanly");
+
+        // Zip-bomb streaming byte cap check (source archive survives untouched)
+        string bombDest = Path.Combine(archiveDir, "bomb-out");
+        bool bombCaught = false;
+        try { ArchiveExtractor.ExtractArchive(zipPath, bombDest, maxExtractedBytes: 5); }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("safety limit")) { bombCaught = true; }
+        Check(bombCaught && File.Exists(zipPath) && !File.Exists(Path.Combine(bombDest, "hello.txt")), "ZipBomb: aborted oversized extraction and cleaned partial outputs without deleting source archive");
     }
 }

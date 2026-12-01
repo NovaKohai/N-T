@@ -17,9 +17,9 @@ public sealed class NativeBridge : IDisposable
     // Gone: cancelled when the client (native host / extension) closed its end of the pipe while the user was still deciding.
     public record BrowserDownloadResponse(bool Ok, string? Id = null, string? Error = null, bool Cancelled = false);
     
-    /// <summary>Instance-control message from a second launch (show window, hand over a magnet link or .torrent path).</summary>
-    public record ControlRequest(string Action, string? Value);
-    public const string ActionShow = "show", ActionAddMagnet = "add-magnet", ActionAddTorrent = "add-torrent", ActionImportBatch = "import-batch";
+    /// <summary>Instance-control message from a second launch (show window, hand over a magnet link or .torrent path) or extension batch.</summary>
+    public record ControlRequest(string Action, string? Value, string? Referer = null, string? Cookie = null, JsonElement? Raw = null);
+    public const string ActionShow = "show", ActionAddMagnet = "add-magnet", ActionAddTorrent = "add-torrent", ActionImportBatch = "import-batch", ActionBatchChunk = "batch-chunk";
     private readonly Func<ControlRequest, string?>? _onControl;
     private readonly CancellationTokenSource _stop = new();
     private Task? _loop;
@@ -107,7 +107,7 @@ public sealed class NativeBridge : IDisposable
             if (root.TryGetProperty("action", out var actionElement))
             {
                 string? problem = actionElement.ValueKind == JsonValueKind.String && _onControl is not null
-                    ? HandleControl(actionElement.GetString()!, ReadString(root, "value")) : "Unsupported request.";
+                    ? HandleControl(actionElement.GetString()!, ReadString(root, "value"), ReadString(root, "referer"), ReadString(root, "cookie"), root) : "Unsupported request.";
                 var controlReply = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(problem is null ? (object)new { ok = true } : new { ok = false, error = problem }) + "\n");
                 await pipe.WriteAsync(controlReply, cancellationToken); await pipe.FlushAsync(cancellationToken);
                 return;
@@ -144,15 +144,18 @@ public sealed class NativeBridge : IDisposable
         }
         catch (OperationCanceledException) 
         { 
-            try
+            if (!stopToken.IsCancellationRequested)
             {
-                // Send error response if dialog was cancelled/timed out
-                var errorResponse = new { ok = false, error = "The download dialog was cancelled or timed out." };
-                var reply = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(errorResponse) + "\n");
-                await pipe.WriteAsync(reply, cancellationToken);
-                await pipe.FlushAsync(cancellationToken);
+                try
+                {
+                    using var replyTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+                    var errorResponse = new { ok = false, error = "The download dialog was cancelled or timed out." };
+                    var reply = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(errorResponse) + "\n");
+                    await pipe.WriteAsync(reply, replyTimeout.Token);
+                    await pipe.FlushAsync(replyTimeout.Token);
+                }
+                catch { }
             }
-            catch { }
             return; 
         }
         catch (Exception ex)
@@ -171,17 +174,22 @@ public sealed class NativeBridge : IDisposable
 
     private static async Task WatchForHangUpAsync(Stream pipe, CancellationTokenSource gone, CancellationToken stop)
     {
-        try { var one = new byte[1]; await pipe.ReadAsync(one, stop); }
+        try
+        {
+            var one = new byte[1];
+            while (await pipe.ReadAsync(one, stop) > 0) { }
+        }
         catch (Exception) { }
         if (!stop.IsCancellationRequested) { try { gone.Cancel(); } catch (ObjectDisposedException) { } }
     }
 
-    private string? HandleControl(string action, string? value)
+    private string? HandleControl(string action, string? value, string? referer = null, string? cookie = null, JsonElement? raw = null)
     {
         switch (action)
         {
             case ActionShow: break;
             case ActionImportBatch: break;
+            case ActionBatchChunk: break;
             case ActionAddMagnet:
                 if (value is null || value.Length > 8192 || !value.StartsWith("magnet:?", StringComparison.OrdinalIgnoreCase) || value.Any(char.IsControl)) return "Not a valid magnet link.";
                 break;
@@ -190,7 +198,7 @@ public sealed class NativeBridge : IDisposable
                 break;
             default: return "Unknown action.";
         }
-        try { return _onControl!(new ControlRequest(action, value)); }
+        try { return _onControl!(new ControlRequest(action, value, referer, cookie, raw)); }
         catch (Exception) { return "The running instance could not handle the request."; }
     }
 

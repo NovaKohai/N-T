@@ -14,7 +14,7 @@ test('firefox manifest: gecko ID, MV3, permissions and background scripts', () =
   assert.equal(manifest.manifest_version, 3);
   assert.equal(manifest.name, 'N&T Integration');
   assert.equal(manifest.browser_specific_settings?.gecko?.id, 'neodm@unlimitedera.com');
-  assert.equal(manifest.browser_specific_settings?.gecko?.strict_min_version, '109.0');
+  assert.equal(manifest.browser_specific_settings?.gecko?.strict_min_version, '115.0');
 
   for (const s of ['16', '48', '128']) {
     assert.equal(manifest.icons[s], `icons/${s}.png`);

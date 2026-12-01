@@ -25,12 +25,15 @@ Statuses: `Queued`, `Scheduled`, `Downloading`, `Paused`, `Completed`, `Failed`.
 - MaxConcurrentDownloads gets or sets the live concurrency cap (bounds 1..16).
 - MoveJob(string id, int delta) shifts a job up or down in persistent queue order.
 - StartQueue() resumes paused queue items; StopQueue() pauses currently active transfers.
+- Named Queues (`Queues`, `CreateQueue`, `RenameQueue`, `DeleteQueue`, `ConfigureQueue`, `AssignToQueue`, `MoveJobInQueue`, `MoveJobInQueueTo`, `StartQueue(queueId)`, `StopQueue(queueId)`, `QueueCompleted`): built-in `main` (`Main download queue`) plus custom queues persisted in `queues.json`. Items added with `DownloadRequest.QueueId` stay paused/waiting while their target queue is stopped and execute strictly in per-queue `JobIds` order when that queue runs or its schedule fires.
 - `Schedule(string id, DateTimeOffset scheduledAt)` changes the due time and cancels an active attempt before restarting at the due time.
 - `SetSpeedLimit(string id, long? bytesPerSecond)` sets an aggregate per-job limit shared by all segments; `null` removes the limit. Positive values only. Live changes are observed within 250 ms.
 - `LastPersistenceError` reports checkpoint write failures; explicit public mutations throw if their checkpoint cannot be written.
 - `DownloadOptions`: `MaxConcurrentDownloads` (default 3, bounds 1..16), `MaxSegments` (default 4, concurrent connection cap, bounds 1..32), `EnableDynamicSegmentation` (default `true`), `MinimumSegmentSize` (default 256 KiB, minimum 64 KiB), `RetryCount` (default 3, bounds 0..8), `RequestTimeout` (default 30 seconds, bounds 100 ms..5 minutes). Timeout applies to connecting, response headers and each read, not the entire large download.
 - `DownloadFileNames.Sanitize(string?)` provides the same Windows-safe sanitization used by the queue.
-- `HostLinkResolver` resolves intermediate file host links (`datanodes.to` and `fuckingfast.co`) into direct download links. `CanResolve` inspects URI formats, `ResolveAsync` fetches direct mirror URLs, and `ResolveAllAsync` executes batch operations with progress reporting.
+- `DownloadRequest` optional trailing parameters (`1.5.0`): `PackageId`, `PackageName`, `MirrorUrls`, `ArchivePassword`, and `OriginalHostUrl` support multi-part package grouping, automatic mirror failover (with strict SSRF checks and cross-origin `Cookie` / `Authorization` scrubbing), and post-download extraction metadata.
+- `LinkGrabberService` extracts URLs/patterns/containers (`.metalink`/`.meta4` with DTD prohibition and `.crawljob`), probes hoster links concurrently with `HostRateLimiter`, and groups split archives by normalized package stem.
+- `HostLinkResolver` & `HostResolverRegistry`: resolves supported file-host links (`datanodes.to`, `fuckingfast.co`, GoFile incl. folders, Pixeldrain, MediaFire, Krakenfiles, Buzzheavier, Vikingfile, Cyberfile, 1fichier, Google Drive, Dropbox, GitHub Releases, Mega.nz AES-128-CBC/CTR + Meta-MAC) into direct metadata, using `DebridClient` (`Real-Debrid`, `AllDebrid`, `TorBox`) when configured and guarding redirects via `SsrfHttpGuard`.
 
 ## Safety and lifecycle
 

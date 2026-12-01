@@ -1,5 +1,6 @@
-using System.IO;
+﻿using System.IO;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Windows;
 using NT.Core;
 
@@ -13,41 +14,30 @@ public partial class App : Application
     {
         DispatcherUnhandledException += (sender, args) =>
         {
-            LogCrash("DispatcherUnhandledException", args.Exception);
             args.Handled = true;
-            MessageBox.Show("An unexpected error occurred in N&T:\n\n" + args.Exception.Message, "N&T Error", MessageBoxButton.OK, MessageBoxImage.Warning);
+            ErrorHandler.HandleUiUnhandledException(args.Exception);
         };
 
         AppDomain.CurrentDomain.UnhandledException += (sender, args) =>
         {
             if (args.ExceptionObject is Exception ex)
             {
-                LogCrash("AppDomainUnhandledException", ex);
+                ErrorHandler.Record("AppDomainUnhandledException", ex);
             }
         };
 
         TaskScheduler.UnobservedTaskException += (sender, args) =>
         {
-            LogCrash("UnobservedTaskException", args.Exception);
+            ErrorHandler.Record("UnobservedTaskException", args.Exception);
             args.SetObserved();
         };
-    }
-
-    private static void LogCrash(string source, Exception ex)
-    {
-        try
-        {
-            var logPath = Path.Combine(StateDirectory, "crash.log");
-            var text = $"[{DateTime.UtcNow:yyyy-MM-dd HH:mm:ss} UTC] [{source}] {ex}\n\n";
-            File.AppendAllText(logPath, text);
-        }
-        catch { }
     }
 
     private Mutex? _singleton;
     private bool _ownsMutex;
     private DownloadManager? _manager;
     private NativeBridge? _bridge;
+    private readonly BatchChunkCollector _batchCollector = new();
     private readonly TrayWindowList _fallbackWindows = new();
     private ITorrentFeature? _torrentFeature;
     private TorrentController? _torrents;
@@ -69,6 +59,7 @@ public partial class App : Application
         _singleton = new Mutex(true, @"Local\NT.App" + InstanceSuffix, out _ownsMutex);
         if (!_ownsMutex) { ForwardToRunningInstance(startup); Shutdown(); return; }
         base.OnStartup(e);
+        ErrorHandler.InteractiveUiEnabled = true;
         ShutdownMode = ShutdownMode.OnExplicitShutdown; // --tray never shows the window, so 'last window closed' cannot decide.
         EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent,
             new RoutedEventHandler((sender, args) =>
@@ -121,6 +112,14 @@ public partial class App : Application
                 window.BringToFront();
             }
 
+            // Show the browser-extension installation guide once per install/upgrade (schema 5 migration resets the flag).
+            if (!Settings.ExtensionGuideShown && !startup.Tray)
+            {
+                var guide = new ExtensionGuideWindow { Owner = window };
+                guide.Closed += (_, _) => { Settings.ExtensionGuideShown = true; Settings.Save(StateDirectory); };
+                guide.Show();
+            }
+
             // The engine (and its listening socket) only exists once the user has torrents.
             if (TorrentController.HasSavedTorrents(Path.Combine(StateDirectory, "torrent"))) _ = _torrents.EnsureAsync().ContinueWith(_ => { }, TaskScheduler.Default);
             foreach (var magnet in startup.Magnets) _ = Dispatcher.InvokeAsync(() => window.AddMagnetAsync(magnet));
@@ -128,7 +127,18 @@ public partial class App : Application
         }
         catch (Exception ex)
         {
-            MessageBox.Show("N&T could not start. Check that your destination and state folders are writable.\n\n" + ex.Message, "N&T", MessageBoxButton.OK, MessageBoxImage.Error);
+            ErrorHandler.Record("Startup", ex);
+            var answer = MessageBox.Show(
+                $"N&T could not start. Check that your destination and state folders are writable.\n\n{ErrorHandler.SanitizeText(ex.Message)}\n\nWould you like to send a bug report to support?",
+                "N&T Startup Error",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Error,
+                MessageBoxResult.Yes);
+            if (answer == MessageBoxResult.Yes)
+            {
+                try { new FeedbackWindow(Settings, ex).ShowDialog(); }
+                catch (Exception fbEx) { ErrorHandler.Record("StartupFeedback", fbEx); }
+            }
             Shutdown(1);
         }
     }
@@ -186,6 +196,60 @@ public partial class App : Application
     /// <summary>Runs on the pipe thread: validates nothing heavy, queues the UI work and answers immediately.</summary>
     private string? HandleControl(NativeBridge.ControlRequest request)
     {
+        if (request.Action == NativeBridge.ActionBatchChunk)
+        {
+            try
+            {
+                var raw = request.Raw;
+                string batchId = "";
+                int chunkIndex = 0;
+                int totalChunks = 1;
+                bool isLastChunk = false;
+                var urls = new List<string>();
+
+                if (raw.HasValue)
+                {
+                    var r = raw.Value;
+                    if (r.TryGetProperty("batchId", out var bId)) batchId = bId.GetString() ?? "";
+                    if (r.TryGetProperty("chunkIndex", out var cIdx)) chunkIndex = cIdx.GetInt32();
+                    if (r.TryGetProperty("totalChunks", out var tC)) totalChunks = tC.GetInt32();
+                    if (r.TryGetProperty("isLastChunk", out var iL)) isLastChunk = iL.GetBoolean();
+                    if (r.TryGetProperty("urls", out var uArr) && uArr.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var el in uArr.EnumerateArray())
+                        {
+                            var u = el.GetString();
+                            if (!string.IsNullOrEmpty(u)) urls.Add(u);
+                        }
+                    }
+                }
+
+                if (urls.Count == 0 && !string.IsNullOrEmpty(request.Value))
+                {
+                    urls.AddRange(request.Value.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries));
+                }
+
+                var completed = _batchCollector.AddChunk(batchId, chunkIndex, totalChunks, isLastChunk, urls, request.Referer, request.Cookie);
+                if (completed is not null)
+                {
+                    var allUrls = string.Join("\n", completed.Urls);
+                    Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        if (MainWindow is MainWindow window)
+                        {
+                            if (Settings.AutoShowLinkGrabberOnBatch) window.ShowLinkGrabber(allUrls);
+                            else window.ShowBulkImport(allUrls, completed.Referer, completed.Cookie);
+                        }
+                    }));
+                }
+                return null;
+            }
+            catch (Exception ex)
+            {
+                return "Failed to process batch chunk: " + ex.Message;
+            }
+        }
+
         Dispatcher.BeginInvoke(new Action(() =>
         {
             if (MainWindow is not MainWindow window) return;
@@ -194,7 +258,10 @@ public partial class App : Application
                 case NativeBridge.ActionShow: window.BringToFront(); break;
                 case NativeBridge.ActionAddMagnet when request.Value is { } magnet: _ = window.AddMagnetAsync(magnet); break;
                 case NativeBridge.ActionAddTorrent when request.Value is { } path: _ = window.AddTorrentPathAsync(path); break;
-                case NativeBridge.ActionImportBatch when request.Value is { } urls: window.ShowBulkImport(urls); break;
+                case NativeBridge.ActionImportBatch when request.Value is { } urls:
+                    if (Settings.AutoShowLinkGrabberOnBatch) window.ShowLinkGrabber(urls);
+                    else window.ShowBulkImport(urls, request.Referer, request.Cookie);
+                    break;
             }
         }));
         return null;
@@ -212,10 +279,11 @@ public partial class App : Application
                 var windows = (MainWindow as MainWindow)?.TrayWindows ?? _fallbackWindows;
                 var manager = _manager!;
                 var dialog = new DownloadOptionsDialog(request.Url, request.FileName, request.Referer, request.Cookie, Settings.DownloadDirectory, request.Mime,
-                    ct => manager.ProbeNameAsync(new DownloadRequest(request.Url, null, request.Referer, request.Cookie), ct),
+                    DownloadManager.IsYoutubeUrl(request.Url) ? null : ct => manager.ProbeNameAsync(new DownloadRequest(request.Url, null, request.Referer, request.Cookie), ct),
                     fileName => CategoryHelper.GetDownloadPath(fileName, Settings),
                     Settings.MaxConcurrentDownloads,
-                    manager.Jobs);
+                    manager.Jobs,
+                    manager.Queues);
                 // The wait for the user is unbounded; if the browser side goes away meanwhile the dialog says so and can no longer add a duplicate.
                 request.Gone.Register(() => Dispatcher.BeginInvoke(new Action(() => dialog.MarkExpired(
                     "The browser stopped waiting for N&T (the browser or its connection was closed), so it has restarted this download itself. " +
@@ -253,7 +321,10 @@ public partial class App : Application
             }
             catch (Exception ex)
             {
-                request.Respond(new NativeBridge.BrowserDownloadResponse(false, null, ex.Message));
+                string safeError = ex is FormatException or UriFormatException or IOException
+                    ? "The download could not be started. Check the URL and destination folder in N&T."
+                    : "The download could not be saved. Check N&T and try again.";
+                request.Respond(new NativeBridge.BrowserDownloadResponse(false, null, safeError));
             }
         });
     }

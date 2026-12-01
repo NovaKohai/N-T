@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows;
 using Microsoft.Win32;
+using NT.Core;
 using NT.Torrent;
 
 namespace NT.App;
@@ -12,6 +13,8 @@ public sealed class TorrentFeature : ITorrentFeature
     private readonly TorrentController _controller;
     private readonly AppSettings _settings;
     private readonly HashSet<string> _known = new();
+    private readonly HashSet<string> _wasDownloading = new();
+    private readonly HashSet<string> _autoMovedCompleted = new();
     private readonly Dictionary<string, TorrentDetailsWindow> _windows = new();
     private MainWindow? _window;
 
@@ -28,6 +31,21 @@ public sealed class TorrentFeature : ITorrentFeature
     {
         foreach (var torrent in _controller.List())
         {
+            if (torrent.State == "Downloading") _wasDownloading.Add(torrent.Id);
+            else if (torrent.State is "Seeding" or "Completed" &&
+                     _settings.TorrentMoveCompleted &&
+                     !string.IsNullOrWhiteSpace(_settings.TorrentCompletedDirectory) &&
+                     _wasDownloading.Contains(torrent.Id) &&
+                     _autoMovedCompleted.Add(torrent.Id))
+            {
+                try
+                {
+                    if (!string.Equals(Path.GetFullPath(torrent.SavePath), Path.GetFullPath(_settings.TorrentCompletedDirectory), StringComparison.OrdinalIgnoreCase))
+                        _ = _controller.MoveStorageAsync(torrent.Id, _settings.TorrentCompletedDirectory);
+                }
+                catch { }
+            }
+
             if (lookup.TryGetValue(DownloadRow.TorrentRowId(torrent.Id), out var row))
             {
                 filterChanged |= row.Status != torrent.State || row.FileName != torrent.Name;
@@ -37,8 +55,6 @@ public sealed class TorrentFeature : ITorrentFeature
         }
     }
 
-    /// <summary>Downloading/checking torrents are active; seeding and completed ones count as completed, never active.
-    /// Torrents restored from the previous session are history, so reopening the app never triggers the finish action.</summary>
     public IReadOnlyList<(QueueJob Job, bool RestoredHistory)> QueueSnapshot()
     {
         var result = new List<(QueueJob, bool)>();
@@ -59,7 +75,64 @@ public sealed class TorrentFeature : ITorrentFeature
     public IReadOnlyList<string> CompletedIds() => _controller.List().Where(t => t.State == "Completed").Select(t => t.Id).ToArray();
     public bool KnowsTorrent(string id) => _controller.List().Any(t => string.Equals(t.Id, CleanId(id), StringComparison.OrdinalIgnoreCase));
     public Task SetSequentialAsync(string torrentId, bool sequential) => _controller.SetSequentialAsync(CleanId(torrentId), sequential);
-    public bool IsSequential(string torrentId) => _controller.List().FirstOrDefault(t => string.Equals(t.Id, CleanId(torrentId), StringComparison.OrdinalIgnoreCase))?.IsSequential ?? false;
+    public bool IsSequential(string torrentId) => _controller.List().FirstOrDefault(t => string.Equals(t.Id, CleanId(id: torrentId), StringComparison.OrdinalIgnoreCase))?.IsSequential ?? false;
+
+    public Task ForceStartAsync(string torrentId) => _controller.ForceStartAsync(CleanId(torrentId));
+    public Task RecheckAsync(string torrentId) => _controller.RecheckAsync(CleanId(torrentId));
+    public Task MoveStorageAsync(string torrentId, string newSaveDirectory) => _controller.MoveStorageAsync(CleanId(torrentId), newSaveDirectory);
+    public Task MoveQueueAsync(string torrentId, int delta) => _controller.MoveQueueAsync(CleanId(torrentId), delta);
+    public Task SetRateLimitsAsync(string torrentId, int maxDownBytesPerSecond, int maxUpBytesPerSecond) => _controller.SetTorrentRateLimitsAsync(CleanId(torrentId), maxDownBytesPerSecond, maxUpBytesPerSecond);
+    public Task SetSeedRatioLimitAsync(string torrentId, double maxRatio) => _controller.SetSeedRatioLimitAsync(CleanId(torrentId), maxRatio);
+    public Task SetCategoryAndTagsAsync(string torrentId, string? category, IEnumerable<string>? tags) => _controller.SetCategoryAndTagsAsync(CleanId(torrentId), category, tags);
+
+    public void ShowCreateTorrent()
+    {
+        var win = new TorrentCreateWindow { Owner = Window };
+        if (win.ShowDialog() == true && win.StartSeedingRequested && !string.IsNullOrWhiteSpace(win.CreatedTorrentPath))
+        {
+            _ = AddCreatedTorrentForSeedingAsync(win.CreatedTorrentPath, win.SeedSaveDirectory);
+        }
+    }
+
+    private async Task AddCreatedTorrentForSeedingAsync(string torrentPath, string? saveDir)
+    {
+        try
+        {
+            var data = await File.ReadAllBytesAsync(torrentPath);
+            string dir = !string.IsNullOrWhiteSpace(saveDir) ? saveDir : (_settings.TorrentDownloadDirectory.Length > 0 ? _settings.TorrentDownloadDirectory : _settings.DownloadDirectory);
+            var job = await _controller.AddAsync(new TorrentAddSelection(null, data, Path.GetFileNameWithoutExtension(torrentPath), dir, null, 0, true), TimeSpan.FromSeconds(45));
+            Window.ShowAndSelect(DownloadRow.TorrentRowId(job.Id));
+            Window.SetNotice($"Seeding created torrent: {job.Name}");
+        }
+        catch (Exception ex) { Window.SetNotice("Created .torrent saved; could not start seeding: " + ex.Message); }
+    }
+
+    public void ShowRssFeeds()
+    {
+        var win = new TorrentRssWindow(
+            _controller.Rss,
+            () => _settings.ProxyForTrackers ? _settings.BuildProxy() : null,
+            async (url, paused) =>
+            {
+                string dir = _settings.TorrentDownloadDirectory.Length > 0 ? _settings.TorrentDownloadDirectory : _settings.DownloadDirectory;
+                if (url.StartsWith("magnet:?", StringComparison.OrdinalIgnoreCase))
+                {
+                    await _controller.AddAsync(new TorrentAddSelection(url, null, "RSS Torrent", dir, null, 0, !paused), TimeSpan.FromSeconds(45));
+                }
+                else if (Uri.TryCreate(url, UriKind.Absolute, out var rUri))
+                {
+                    using var http = new System.Net.Http.HttpClient(SsrfHttpGuard.CreateHandler(_settings.ProxyForTrackers ? _settings.BuildProxy() : null));
+                    using var resp = await SsrfHttpGuard.SendWithSafeRedirectsAsync(http, rUri, u => new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, u));
+                    resp.EnsureSuccessStatusCode();
+                    var bytes = await SsrfHttpGuard.ReadBoundedBytesAsync(resp, (int)TorrentValidator.DefaultMaxTorrentFileBytes);
+                    var torrent = TorrentValidator.LoadTorrent(bytes);
+                    await _controller.AddAsync(new TorrentAddSelection(null, bytes, torrent.Name, dir, null, torrent.Files.Count, !paused), TimeSpan.FromSeconds(45));
+                }
+                Window.RefreshNow();
+            })
+        { Owner = Window };
+        win.ShowDialog();
+    }
 
     private static bool Eligible(string state, bool resume) => resume ? state == "Paused" : state is "Downloading" or "Queued" or "Checking" or "Seeding";
     public async Task<(int Changed, int Skipped, int Failed)> ChangeAllAsync(bool resume)
@@ -83,21 +156,24 @@ public sealed class TorrentFeature : ITorrentFeature
 
     private async Task ShowMagnetDialogAsync(string magnet)
     {
-        var dialog = new TorrentAddWindow(_settings, magnet, null, async (uri, timeout, ct) => await (await _controller.EnsureAsync()).FetchMetadataAsync(uri, timeout, ct)) { Owner = Window };
-        await FinishAddAsync(dialog);
+        var window = Window;
+        try { TorrentValidator.ParseMagnet(magnet); }
+        catch (TorrentRejectedException ex) { MessageBox.Show(window, ex.Message, "Magnet link not accepted", MessageBoxButton.OK, MessageBoxImage.Warning); return; }
+        await FinishAddAsync(new TorrentAddWindow(_settings, magnet, null, async (m, t, ct) => await (await _controller.EnsureAsync()).FetchMetadataAsync(m, t, ct)) { Owner = window });
     }
 
     public async Task AddMagnetAsync(string magnet)
     {
         var window = Window;
         try { TorrentValidator.ParseMagnet(magnet); }
-        catch (TorrentRejectedException ex) { MessageBox.Show(window, ex.Message, "Magnet link not accepted", MessageBoxButton.OK, MessageBoxImage.Warning); return; }
-        await ShowMagnetDialogAsync(magnet.Trim());
+        catch (TorrentRejectedException ex) { window.BringToFront(); MessageBox.Show(window, ex.Message, "Magnet link not accepted", MessageBoxButton.OK, MessageBoxImage.Warning); return; }
+        await FinishAddAsync(new TorrentAddWindow(_settings, magnet, null, async (m, t, ct) => await (await _controller.EnsureAsync()).FetchMetadataAsync(m, t, ct)) { Owner = window });
     }
 
     public async Task AddTorrentPathAsync(string path)
     {
         var window = Window;
+        window.BringToFront();
         byte[] data;
         try
         {

@@ -5,9 +5,9 @@ param([string]$AppExe = 'NT.exe', [string]$PolicyDefault = "0")
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $inst = Join-Path $root 'installer'
-$AppDir = Join-Path $root 'dist\app'; $HostDir = Join-Path $root 'dist\host'; $ExtDir = Join-Path $root 'extension'
+$AppDir = Join-Path $root 'dist\app'; $HostDir = Join-Path $root 'dist\host'; $ExtDir = Join-Path $root 'extension'; $FfExtDir = Join-Path $root 'dist\firefox'
 $Crx = Join-Path $root 'dist\NeoDM.crx'
-foreach ($p in @("$AppDir\$AppExe", "$HostDir\NT.NativeHost.exe", $Crx, "$ExtDir\manifest.json")) { if (-not (Test-Path -LiteralPath $p)) { throw "Missing input: $p" } }
+foreach ($p in @("$AppDir\$AppExe", "$HostDir\NT.NativeHost.exe", $Crx, "$ExtDir\manifest.json", "$FfExtDir\manifest.json")) { if (-not (Test-Path -LiteralPath $p)) { throw "Missing input: $p" } }
 $extId = (Get-Content -LiteralPath (Join-Path $root 'tools\extension-id.txt') -Raw).Trim()
 # Single source of truth: Directory.Build.props (docs/VERSIONING.md). The extension manifest and the built app must agree (build.ps1 syncs them).
 $version = [regex]::Match((Get-Content -LiteralPath (Join-Path $root 'Directory.Build.props') -Raw), '<Version>\s*(\d+\.\d+\.\d+)\s*</Version>').Groups[1].Value
@@ -57,7 +57,7 @@ New-InstallerBitmap $DialogBmp 493 312 $true
 $out = Join-Path $root 'artifacts'; New-Item -ItemType Directory -Force $out | Out-Null
 $msi = Join-Path $out 'N&T-Setup.msi'
 & wix build (Join-Path $inst 'NT.wxs') -arch x64 -ext WixToolset.UI.wixext -ext WixToolset.Util.wixext -o $msi `
-  -d AppDir=$AppDir -d HostDir=$HostDir -d ExtDir=$ExtDir -d CrxFile=$Crx -d AppExe=$AppExe -d ExtId=$extId -d Version=$version `
+  -d AppDir=$AppDir -d HostDir=$HostDir -d ExtDir=$ExtDir -d FfExtDir=$FfExtDir -d CrxFile=$Crx -d AppExe=$AppExe -d ExtId=$extId -d Version=$version `
   -d LicenseRtf=$rtfPath -d LicenseTxt=$licTxt -d IconFile=$IconFile -d BannerBmp=$BannerBmp -d DialogBmp=$DialogBmp -d PolicyDefault=$PolicyDefault -bindpath $inst
 if ($LASTEXITCODE -ne 0) { throw 'wix build failed' }
 Remove-Item -Recurse -Force $payload

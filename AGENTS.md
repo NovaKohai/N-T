@@ -56,7 +56,7 @@ dotnet run --project tests/NT.Tests/NT.Tests.csproj -c Release -- --benchmark   
 dotnet run --project src/NT.App/Tests/Fidelity/NT.App.FidelityTests.csproj -c Release  # one WPF suite (swap <Area>: About, Advanced, CompletionActions, Fidelity, Manage, Options, OptionsDialog, Release, Themes, Ui; ProtocolTests lives in src/NT.App/Tests/)
 dotnet run --project src/NT.NativeHost/NT.NativeHost.csproj -- --self-test          # native-host wire self-test
 npm ci --prefix tests --ignore-scripts --no-fund --no-audit                         # required before the Node tests
-node --test tests/extension-tests.cjs tests/extension-advanced-tests.cjs tests/extension-v130-tests.cjs tests/extension-v132-tests.cjs tests/extension-v133-tests.cjs tests/extension-v142-tests.cjs
+node --test tests/extension-tests.cjs tests/extension-advanced-tests.cjs tests/extension-v130-tests.cjs tests/extension-v132-tests.cjs tests/extension-v133-tests.cjs tests/extension-v142-tests.cjs tests/extension-batch-tests.cjs
 node tools/pack-extension.cjs                                                       # re-sign dist/NeoDM.crx from extension/
 ```
 

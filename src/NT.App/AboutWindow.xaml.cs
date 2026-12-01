@@ -71,6 +71,11 @@ public partial class AboutWindow : Window
     /// <summary>The update controller used by the button; null in tests that do not set one up.</summary>
     public UpdateController? Updates { get; set; } = (Application.Current as App)?.Updates;
     private void Repo_Click(object sender, RoutedEventArgs e) => UrlOpener.Open(UpdateChecker.RepositoryUrl);
+    private void Feedback_Click(object sender, RoutedEventArgs e)
+    {
+        var shot = ErrorHandler.CaptureWindowPng(Owner) ?? ErrorHandler.CaptureBestEffortPng();
+        new FeedbackWindow(initialScreenshotPng: shot) { Owner = this }.ShowDialog();
+    }
     private async void CheckUpdates_Click(object sender, RoutedEventArgs e)
     {
         if (Updates is null) { UpdateStatus.Text = "Update checks are not available here."; return; }
@@ -79,6 +84,11 @@ public partial class AboutWindow : Window
         {
             var result = await Updates.CheckNowAsync(text => UpdateStatus.Text = text);
             if (result?.Outcome == UpdateOutcome.Available) UpdateStatus.Text = "An update is available.";
+        }
+        catch (Exception ex)
+        {
+            ErrorHandler.Record("AboutCheckUpdates", ex);
+            UpdateStatus.Text = "Could not check updates: " + ErrorHandler.FriendlyMessage(ex);
         }
         finally { CheckUpdatesButton.IsEnabled = true; }
     }
@@ -96,6 +106,7 @@ public partial class AboutWindow : Window
                 Text = release.Version + (release.Date.Length > 0 ? "  \u2022  " + release.Date : ""),
                 FontWeight = FontWeights.SemiBold,
                 FontSize = 14,
+                FlowDirection = Ui.DirectionOf(release.Version + " " + release.Date),
                 Margin = new Thickness(0, isFirst ? 2 : 14, 0, 4)
             };
             title.SetResourceReference(TextBlock.ForegroundProperty, "InkBrush");
@@ -128,7 +139,7 @@ public partial class AboutWindow : Window
                         LineHeight = 18
                     };
                     text.SetResourceReference(TextBlock.ForegroundProperty, "InkBrush");
-                    var clean = entry.Replace("`", "");
+                    var clean = Regex.Replace(entry.Replace("`", ""), @"\[([^\]]+)\]\([^)]+\)", "$1");
                     var parts = Regex.Split(clean, @"(\*\*.*?\*\*)");
                     if (parts.Length > 1)
                     {

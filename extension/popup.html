@@ -1,98 +1,105 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>N&amp;T</title><link rel="stylesheet" href="popup.css"></head>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>N&amp;T</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
 <body>
-<header class="app-header">
-  <img src="icons/48.png" alt="" width="28" height="28" class="header-logo">
-  <div class="title">
-    <div class="brand-row">
+  <header class="app-header">
+    <div class="brand">
+      <img src="icons/48.png" width="22" height="22" alt="N&amp;T">
       <h1>N&amp;T</h1>
-      <button id="connectionStatus" type="button" class="status-indicator" title="Click to test connection to N&amp;T app" aria-label="Connection status">
-        <span class="status-dot"></span>
-        <span id="connectionLabel">Checking…</span>
-      </button>
     </div>
-    <p id="pauseState" role="status" aria-live="polite"></p>
+    <button id="connectionStatus" type="button" class="status-indicator checking" title="Click to test connection to N&amp;T desktop app">
+      <span class="status-dot" aria-hidden="true"></span>
+      <span id="connectionLabel">Checking…</span>
+    </button>
+  </header>
+
+  <div id="siteBadge" class="site-badge" hidden>
+    <span class="site-label">Site: <strong id="siteDomain"></strong></span>
+    <button id="siteBadgeToggle" type="button" class="badge-btn">Block site</button>
   </div>
-  <button id="test" type="button" hidden aria-hidden="true" tabindex="-1">Test connection</button>
-</header>
-<div id="siteBadge" class="site-badge" hidden>
-  <div class="site-info">
-    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/><line x1="2" y1="12" x2="22" y2="12"/></svg>
-    <span>Site: <strong id="siteDomain"></strong></span>
-  </div>
-  <button id="siteBadgeToggle" type="button" class="badge-btn">Block site</button>
-</div>
-<main>
-<section id="mediaPanel" aria-labelledby="mediaHeading">
-  <div class="panel-header-row">
-    <h2 id="mediaHeading">On this page</h2>
-    <button type="button" id="downloadAllBtn" class="download-all-btn" hidden aria-label="Download all items">Download all</button>
-  </div>
-  <div id="mediaFilterBar" class="media-filter-bar" hidden>
-    <button type="button" class="filter-chip active" data-filter="all">All</button>
-    <button type="button" class="filter-chip" data-filter="video">Video</button>
-    <button type="button" class="filter-chip" data-filter="audio">Audio</button>
-  </div>
-  <ul id="mediaList"></ul>
-  <div id="mediaNone" class="empty-media">
-    <div class="empty-icon-wrap">
-      <svg class="radar-svg" viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-        <circle cx="12" cy="12" r="9"/>
-        <path d="M12 12l5-5"/>
-        <path d="M12 3a9 9 0 0 1 9 9"/>
-        <circle cx="12" cy="12" r="3"/>
-      </svg>
+
+  <section class="card">
+    <div class="section-head">
+      <h2>Media on this page</h2>
+      <button id="downloadAllBtn" type="button" class="download-all-btn" hidden>Download all</button>
     </div>
-    <div class="empty-text">
-      <strong>Listening for media streams…</strong>
-      <p>Play a video or audio file on this page, and N&amp;T will organize downloadable qualities here.</p>
+    <div id="mediaFilterBar" class="filter-bar" hidden>
+      <button type="button" class="filter-chip active" data-filter="all">All</button>
+      <button type="button" class="filter-chip" data-filter="video">Video</button>
+      <button type="button" class="filter-chip" data-filter="audio">Audio</button>
     </div>
-  </div>
-</section>
-<section aria-labelledby="captureHeading">
-  <h2 id="captureHeading">Capture</h2>
-  <label class="switch"><input type="checkbox" id="capture"> <span>Capture browser downloads<small>Downloads are handed to N&amp;T instead of the browser. If N&amp;T cannot be reached, the browser download is restarted.</small></span></label>
-  <label class="switch"><input type="checkbox" id="ribbon"> <span>Show media ribbon on pages<small>A small download bar for video, audio and streams (including HLS). DRM-protected media cannot be downloaded.</small></span></label>
-  <label class="switch"><input type="checkbox" id="cookies"> <span>Include authentication cookies<small>Needed for files behind a login. The browser asks for permission first.</small></span></label>
-</section>
-<section id="pausePanel" aria-labelledby="pauseHeading">
-  <h2 id="pauseHeading">Pause until the browser closes</h2>
-  <label class="switch"><input type="checkbox" id="pauseSite"> <span id="pauseSiteLabel">Pause N&amp;T on this site for this session</span></label>
-  <label class="switch"><input type="checkbox" id="pauseAll"> <span>Pause N&amp;T on all sites for this session</span></label>
-  <button id="resume" type="button" class="primary" hidden>Re-enable N&amp;T</button>
-</section>
-<details><summary>File types <svg class="chevron" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><polyline points="9 18 15 12 9 6"/></svg></summary>
-<div id="types" role="group" aria-label="File types">
-<label><input type="checkbox" data-type="video"> Video</label>
-<label><input type="checkbox" data-type="audio"> Audio</label>
-<label><input type="checkbox" data-type="image"> Images (not GIF)</label>
-<label><input type="checkbox" data-type="gif"> GIF</label>
-<label><input type="checkbox" data-type="archive"> Archives</label>
-<label><input type="checkbox" data-type="program"> Programs / installers</label>
-<label><input type="checkbox" data-type="document"> Documents</label>
-<label><input type="checkbox" data-type="other"> Other</label>
-</div>
-<p class="hint">Applies to both the media ribbon and download capture. Unticked types are left to the browser.</p>
-</details>
-<details><summary>Blocked sites <svg class="chevron" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><polyline points="9 18 15 12 9 6"/></svg></summary>
-<div id="blacklistPanel">
-  <form id="blacklistForm" class="addrow">
-    <input type="text" id="blacklistInput" placeholder="example.com" aria-label="Site to block" autocomplete="off" spellcheck="false">
-    <button type="submit" id="blacklistAdd">Block</button>
-  </form>
-  <ul id="blacklistList"></ul>
-</div>
-<p class="hint">N&amp;T never captures downloads or detects media on these sites.</p>
-</details>
-<details><summary>Shortcuts &amp; Gestures <svg class="chevron" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><polyline points="9 18 15 12 9 6"/></svg></summary>
-<div class="shortcuts-group">
-  <div class="shortcut-item"><kbd>Alt + Click</kbd><span>Force download link with N&amp;T</span></div>
-  <div class="shortcut-item"><kbd>Shift + Click</kbd><span>Bypass N&amp;T (browser download)</span></div>
-  <div class="shortcut-item"><kbd>Drag header</kbd><span>Reposition ribbon on video</span></div>
-</div>
-</details>
-</main>
-<footer><p id="status" role="status" aria-live="polite"></p></footer>
-<script src="sniff.js"></script>
-<script src="popup.js"></script>
-</body></html>
+    <ul id="mediaList" class="media-list"></ul>
+    <p id="mediaNone" class="muted empty-hint">Play a video or open a media file on this tab to list downloadable items here.</p>
+  </section>
+
+  <section class="card">
+    <h2>Quick settings</h2>
+    <div class="toggle-group">
+      <div class="toggle-row">
+        <label class="toggle"><input id="capture" type="checkbox"><span>Auto-catch browser downloads</span></label>
+        <p class="toggle-hint">Send started downloads straight to N&amp;T.</p>
+      </div>
+      <div class="toggle-row">
+        <label class="toggle"><input id="ribbon" type="checkbox"><span>Show floating video bar</span></label>
+        <p class="toggle-hint">Display a quick download button on video players.</p>
+      </div>
+      <div class="toggle-row">
+        <label class="toggle"><input id="cookies" type="checkbox"><span>Send site cookies</span></label>
+        <p class="toggle-hint">Helps when downloading from private or logged-in sites.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="card accordion-card">
+    <details>
+      <summary>Pause downloads temporarily</summary>
+      <div class="details-body">
+        <label class="toggle"><input id="pauseSite" type="checkbox"><span id="pauseSiteLabel">Pause N&amp;T on this site for this session</span></label>
+        <label class="toggle"><input id="pauseAll" type="checkbox"><span>Pause N&amp;T on all sites for this session</span></label>
+        <button id="resume" type="button" class="secondary-btn" hidden>Resume N&amp;T now</button>
+        <p id="pauseState" class="muted"></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>File types to catch</summary>
+      <div class="details-body">
+        <div id="types" class="grid">
+          <label><input type="checkbox" data-type="video"><span>Video</span></label>
+          <label><input type="checkbox" data-type="audio"><span>Audio</span></label>
+          <label><input type="checkbox" data-type="image"><span>Images</span></label>
+          <label><input type="checkbox" data-type="gif"><span>GIF</span></label>
+          <label><input type="checkbox" data-type="archive"><span>Archives</span></label>
+          <label><input type="checkbox" data-type="program"><span>Programs</span></label>
+          <label><input type="checkbox" data-type="document"><span>Documents</span></label>
+          <label><input type="checkbox" data-type="other"><span>Other</span></label>
+        </div>
+      </div>
+    </details>
+
+    <details>
+      <summary>Blocked sites</summary>
+      <div class="details-body">
+        <form id="blacklistForm" class="add-row">
+          <input id="blacklistInput" type="text" placeholder="example.com" aria-label="Website address to block">
+          <button type="submit">Block</button>
+        </form>
+        <ul id="blacklistList" class="blacklist"></ul>
+        <p class="muted">Downloads on blocked sites stay in your browser.</p>
+      </div>
+    </details>
+  </section>
+
+  <footer class="app-footer">
+    <p id="status" class="muted" role="status" aria-live="polite"></p>
+    <button id="test" type="button" class="secondary-btn compact-test-btn">Test connection</button>
+  </footer>
+
+  <script src="sniff.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

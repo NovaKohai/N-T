@@ -9,19 +9,23 @@ public enum NameSource { Browser, ContentDisposition, Url, Fallback }
 public sealed record ResolvedName(string Name, NameSource Source, bool HasExtension);
 
 /// <summary>What a quick HEAD / ranged-GET probe learned about a link.</summary>
-public sealed record NameProbeResult(string FinalUrl, string? ContentDisposition, string? ContentType, long? Length, byte[] Head, int Status);
+public sealed record NameProbeResult(string FinalUrl, string? ContentDisposition, string? ContentType, long? Length, byte[] Head, int Status, string? SuggestedName = null);
 
 /// <summary>
 /// Decides the saved file name of a link. Priority: (a) the name the browser decided, (b) Content-Disposition (filename* beats filename),
-/// (c) the final URL after redirects (last path segment, or a query parameter such as filename=), (d) an extension derived from
-/// Content-Type, then from the first bytes, (e) a hostname based 'download' name instead of an empty or random one.
+/// (c) the final URL after redirects (last path segment, preceding filename segment, or a query parameter such as filename=),
+/// (d) server API/HTML suggested file name, (e) an extension derived from Content-Type, then from the first bytes,
+/// (f) a hostname based 'download' name instead of an empty, numeric ID, or random one.
 /// </summary>
 public static class FileNameResolver
 {
-    private static readonly string[] QueryNames = { "filename", "file", "name", "fn", "fname", "download" };
+    private static readonly string[] QueryNames = { "filename", "file_name", "filename_star", "dl_name", "attname", "file", "name", "fn", "fname", "download" };
     // Server-side script extensions: the name of the script, not of the file it serves.
     private static readonly HashSet<string> ScriptExtensions = new(StringComparer.OrdinalIgnoreCase)
         { ".php", ".php3", ".php4", ".php5", ".asp", ".aspx", ".ashx", ".cgi", ".pl", ".jsp", ".jspx", ".do", ".action", ".cfm", ".html", ".htm", ".shtml", ".axd", ".fcgi" };
+
+    private static readonly HashSet<string> StemQueryNames = new(StringComparer.OrdinalIgnoreCase)
+        { "filename", "file_name", "filename_star", "attname", "dl_name" };
 
     private static readonly Dictionary<string, string> MimeExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -153,16 +157,24 @@ public static class FileNameResolver
 
     private static string SafeUnescape(string text) { try { return Uri.UnescapeDataString(text); } catch (UriFormatException) { return text; } }
 
-    /// <summary>Last path segment of the URL, percent-decoded, or a query parameter name (filename=, response-content-disposition= ...).</summary>
+    /// <summary>Last path segment of the URL, preceding path filename segment (e.g. /file.zip/download), percent-decoded, or a query parameter name.</summary>
     public static string? FromUrl(Uri url, bool preferQuery = false)
     {
-        var path = CleanName(SafeUnescape(url.AbsolutePath.Split('/').LastOrDefault() ?? ""));
+        var segments = url.AbsolutePath.Trim('/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var path = CleanName(SafeUnescape(segments.LastOrDefault() ?? ""));
         var query = FromQuery(url);
         if (preferQuery) return query ?? path;
-        return path is not null && Path.HasExtension(path) ? path : query ?? path;
+        if (path is not null && HasUsefulExtension(path)) return path;
+        if (query is not null) return query;
+        for (int i = segments.Length - 2; i >= Math.Max(0, segments.Length - 4); i--)
+        {
+            if (CleanName(SafeUnescape(segments[i])) is { } prev && HasUsefulExtension(prev))
+                return prev;
+        }
+        return path;
     }
 
-    /// <summary>Name embedded in the query string; response-content-disposition always wins over plain name parameters.</summary>
+    /// <summary>Name embedded in the query string; response-content-disposition / rscd always wins over plain name parameters.</summary>
     public static string? FromQuery(Uri url)
     {
         var pairs = new List<(string Key, string Value)>();
@@ -173,10 +185,12 @@ public static class FileNameResolver
             pairs.Add((SafeUnescape(part[..eq].Replace('+', ' ')).ToLowerInvariant(), SafeUnescape(part[(eq + 1)..].Replace('+', ' '))));
         }
         foreach (var (key, value) in pairs)
-            if (key is "response-content-disposition" or "content-disposition" && FromContentDisposition(value) is { } embedded) return embedded;
+            if (key is "response-content-disposition" or "content-disposition" or "rscd" && FromContentDisposition(value) is { } embedded) return embedded;
         foreach (var wanted in QueryNames)
             foreach (var (key, value) in pairs)
                 if (key == wanted && CleanName(value) is { } name && Path.HasExtension(name)) return name;
+        foreach (var (key, value) in pairs)
+            if (StemQueryNames.Contains(key) && CleanName(value) is { } stem && !LooksRandom(stem)) return stem;
         return null;
     }
 
@@ -191,12 +205,13 @@ public static class FileNameResolver
         return name == "download.bin" && !cut.Equals("download.bin", StringComparison.OrdinalIgnoreCase) ? null : name;
     }
 
-    /// <summary>True for names that carry no information: GUIDs, long hex or token-like strings.</summary>
+    /// <summary>True for names that carry no human information: pure numeric IDs, GUIDs, hex hashes, or long random token strings.</summary>
     public static bool LooksRandom(string stem)
     {
         if (string.IsNullOrWhiteSpace(stem)) return true;
+        if (Regex.IsMatch(stem, @"^\d+$")) return true;
         if (Guid.TryParse(stem, out _)) return true;
-        if (stem.Length >= 16 && Regex.IsMatch(stem, "^[0-9a-fA-F]+$")) return true;
+        if (stem.Length >= 8 && Regex.IsMatch(stem, "^[0-9a-fA-F]+$")) return true;
         if (stem.Length >= 22 && Regex.IsMatch(stem, "^[A-Za-z0-9_-]+$") && stem.Any(char.IsDigit) && stem.Any(char.IsUpper) && stem.Any(char.IsLower)) return true;
         return false;
     }
@@ -204,7 +219,7 @@ public static class FileNameResolver
     public static bool HasUsefulExtension(string name)
     {
         var extension = Path.GetExtension(name);
-        return extension.Length is > 1 and <= 8 && !ScriptExtensions.Contains(extension) && extension.Skip(1).All(char.IsLetterOrDigit);
+        return extension.Length is > 1 and <= 16 && !ScriptExtensions.Contains(extension) && extension.Skip(1).All(char.IsLetterOrDigit);
     }
 
     /// <summary>The whole decision. <paramref name="browserName"/> is the name the browser chose (may be null); <paramref name="probe"/> may be null.</summary>
@@ -231,6 +246,11 @@ public static class FileNameResolver
         bool binaryDeclared = mimeType is not null && !mimeType.StartsWith("text/html") && mimeType != "application/xhtml+xml";
 
         if (source == NameSource.Url && name is not null && !HasUsefulExtension(name) && LooksRandom(Path.GetFileNameWithoutExtension(name))) name = null;
+        if (name is null && CleanName(probe?.SuggestedName) is { } suggested && !LooksRandom(Path.GetFileNameWithoutExtension(suggested)))
+        {
+            name = suggested;
+            source = NameSource.Url;
+        }
         if (name is not null)
         {
             var extension = Path.GetExtension(name);

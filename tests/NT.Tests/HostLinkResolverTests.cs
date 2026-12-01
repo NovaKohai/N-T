@@ -85,6 +85,30 @@ public static class HostLinkResolverTests
             AssertTrue(threw);
         }
 
+        // 3b. Datanodes robot check falls back to GET metadata -> Online with size (never false Offline)
+        var datanodesBotHandler = new MockHttpMessageHandler(req =>
+        {
+            if (req.Method == HttpMethod.Post)
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"error\":\"The robot check did not go through.\",\"reload\":1}", Encoding.UTF8, "application/json")
+                };
+            }
+            string html = "<html><head><meta property=\"og:title\" content=\"Game_Pack.part01.rar (2.0 GB)\"></head><body>Free</body></html>";
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(html, Encoding.UTF8, "text/html")
+            };
+        });
+        using (var http = new HttpClient(datanodesBotHandler))
+        {
+            var probe = await HostLinkResolver.ProbeAsync("https://datanodes.to/5gdrzgg5sf0v/Game_Pack.part01.rar", http);
+            AssertEqual(LinkStatus.Online, probe.Status);
+            AssertEqual("Game_Pack.part01.rar", probe.FileName);
+            AssertEqual(2L * 1024 * 1024 * 1024, probe.SizeBytes);
+        }
+
         // 4. Resolve Datanodes already direct link
         {
             string directStorage = "https://storage1.datanodes.to:8080/d/abc/file.rar";
@@ -190,6 +214,140 @@ public static class HostLinkResolverTests
 
         AssertTrue(DownloadableLinkDetector.TryDetect("https://fuckingfast.co/xyz789", out var d2, out var isM2) && !isM2);
         AssertEqual("https://fuckingfast.co/xyz789", d2);
+
+        // 10. Datanodes same-host 302 -> /download cookie preservation + genuine dead page
+        string? capturedCookie = null;
+        string? capturedReferer = null;
+        var datanodesRedirectHandler = new MockHttpMessageHandler(req =>
+        {
+            if (req.Method == HttpMethod.Post)
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"error\":\"The robot check did not go through.\",\"reload\":1}", Encoding.UTF8, "application/json")
+                };
+            }
+            if (req.RequestUri!.AbsolutePath.EndsWith("/download", StringComparison.OrdinalIgnoreCase))
+            {
+                capturedCookie = req.Headers.TryGetValues("Cookie", out var cVals) ? string.Join("; ", cVals) : null;
+                capturedReferer = req.Headers.Referrer?.AbsoluteUri;
+                if (capturedCookie?.Contains("file_code=5gdrzgg5sf0v", StringComparison.Ordinal) != true)
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("Page not found - DataNodes", Encoding.UTF8, "text/html") };
+                string html = "<html><head><meta property=\"og:title\" content=\"Clive_Barkers_Hellraiser_Revival.part01.rar (2.0 GB)\"></head><body><form id=\"downloadForm\"><div data-scan-file=\"Clive_Barkers_Hellraiser_Revival.part01.rar\" data-scan-size=\"2.0 GB\"></div></form></body></html>";
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(html, Encoding.UTF8, "text/html") };
+            }
+            var redir = new HttpResponseMessage(HttpStatusCode.Found);
+            redir.Headers.Location = new Uri("/download", UriKind.Relative);
+            redir.Headers.TryAddWithoutValidation("Set-Cookie", "file_code=5gdrzgg5sf0v; path=/; HttpOnly");
+            return redir;
+        });
+        using (var http = new HttpClient(datanodesRedirectHandler))
+        {
+            var probe = await HostLinkResolver.ProbeAsync("https://datanodes.to/5gdrzgg5sf0v/Clive_Barkers_Hellraiser_Revival.part01.rar", http);
+            AssertEqual(LinkStatus.Online, probe.Status);
+            AssertEqual(2L * 1024 * 1024 * 1024, probe.SizeBytes);
+            AssertTrue(capturedCookie?.Contains("file_code=5gdrzgg5sf0v") == true);
+            AssertEqual("https://datanodes.to/users", capturedReferer);
+        }
+
+        // 10b. Cross-host redirect cookie isolation when preserveSameHostCookies=true
+        string? secondHostCookie = null;
+        var crossHostHandler = new MockHttpMessageHandler(req =>
+        {
+            if (req.RequestUri!.Host.Equals("origin-a.example", StringComparison.OrdinalIgnoreCase))
+            {
+                var r = new HttpResponseMessage(HttpStatusCode.Found);
+                r.Headers.Location = new Uri("https://origin-b.example/final");
+                r.Headers.TryAddWithoutValidation("Set-Cookie", "session_secret=topsecret; path=/");
+                return r;
+            }
+            secondHostCookie = req.Headers.TryGetValues("Cookie", out var c) ? string.Join("; ", c) : null;
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("ok") };
+        });
+        using (var http = new HttpClient(crossHostHandler))
+        {
+            using var resp = await SsrfHttpGuard.SendWithSafeRedirectsAsync(
+                http,
+                new Uri("https://origin-a.example/start"),
+                u => new HttpRequestMessage(HttpMethod.Get, u),
+                allowLoopbackForTesting: true,
+                preserveSameHostCookies: true);
+            AssertTrue(string.IsNullOrEmpty(secondHostCookie));
+        }
+
+        // 10c. Datanodes genuine dead page returns Offline
+        var datanodesDeadHandler = new MockHttpMessageHandler(req =>
+        {
+            if (req.Method == HttpMethod.Post)
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"error\":\"The robot check did not go through.\",\"reload\":1}", Encoding.UTF8, "application/json") };
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("<title>Page not found - DataNodes</title><p>There is nothing at this address.</p>", Encoding.UTF8, "text/html") };
+        });
+        using (var http = new HttpClient(datanodesDeadHandler))
+        {
+            var probe = await HostLinkResolver.ProbeAsync("https://datanodes.to/deadcode1234/missing.rar", http);
+            AssertEqual(LinkStatus.Offline, probe.Status);
+        }
+
+        // 11. Fuckingfast Cloudflare challenge -> Unknown (Unchecked) with #fragment name, never blocking selection
+        var cfChallengeHandler = new MockHttpMessageHandler(_ =>
+        {
+            var r = new HttpResponseMessage(HttpStatusCode.Forbidden)
+            {
+                Content = new StringContent("<html><title>Just a moment...</title><div>Enable JavaScript and cookies</div></html>", Encoding.UTF8, "text/html")
+            };
+            r.Headers.TryAddWithoutValidation("Cf-Mitigated", "challenge");
+            return r;
+        });
+        using (var http = new HttpClient(cfChallengeHandler))
+        {
+            var probe = await HostLinkResolver.ProbeAsync("https://fuckingfast.co/mnfuajxd3cll#Game_Pack_--_fitgirl.part01.rar", http);
+            AssertEqual(LinkStatus.Unknown, probe.Status);
+            AssertEqual("Game_Pack_--_fitgirl.part01.rar", probe.FileName);
+            var pkgs = LinkGrabberService.BuildPackages([
+                new LinkGrabberEntry
+                {
+                    OriginalUrl = probe.OriginalUrl,
+                    ResolvedUrl = probe.OriginalUrl,
+                    FileName = probe.FileName!,
+                    Status = probe.Status,
+                    ProviderName = probe.ProviderName!,
+                    Error = probe.Error,
+                    Selected = probe.Status != LinkStatus.Offline && probe.Status != LinkStatus.Cooldown,
+                    PackageName = LinkGrabberService.ComputePackageStem(probe.FileName!)
+                }
+            ]);
+            AssertTrue(pkgs.Count == 1 && pkgs[0].Entries[0].Selected);
+        }
+
+        // 12. Civitai resolver: resolves real filename and size from /api/v1/model-versions/{id} using matching fileId
+        var civitaiHandler = new MockHttpMessageHandler(req =>
+        {
+            if (req.RequestUri!.AbsolutePath == "/api/v1/model-versions/3491567")
+            {
+                string json = """
+                    {
+                      "id": 3491567,
+                      "model": { "name": "FinePorn v7 - Turbo" },
+                      "files": [
+                        { "id": 3401188, "sizeKB": 31.90625, "name": "WF_Ultimate.json", "primary": false },
+                        { "id": 3401206, "sizeKB": 8123824.046875, "name": "Model_V7_NVFP4.safetensors", "primary": true }
+                      ]
+                    }
+                    """;
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+            }
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+        using (var http = new HttpClient(civitaiHandler))
+        {
+            var probe = await HostLinkResolver.ProbeAsync("https://civitai.red/api/download/models/3491567?fileId=3401206", http);
+            AssertEqual(LinkStatus.Online, probe.Status);
+            AssertEqual("Model_V7_NVFP4.safetensors", probe.FileName);
+            AssertEqual((long)Math.Round(8123824.046875 * 1024.0), probe.SizeBytes);
+
+            var secondary = await HostLinkResolver.ProbeAsync("https://civitai.com/api/download/models/3491567?fileId=3401188", http);
+            AssertEqual("WF_Ultimate.json", secondary.FileName);
+        }
     }
 
     private static void AssertTrue(bool condition)

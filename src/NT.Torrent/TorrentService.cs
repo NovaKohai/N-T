@@ -1,22 +1,24 @@
 using System.Net;
+using System.Net.Http;
+using System.Net.Sockets;
 using MonoTorrent;
 using MonoTorrent.BEncoding;
 using MonoTorrent.Client;
 using MonoTorrent.Connections;
 using MonoTorrent.Connections.Peer;
 using MonoTorrent.Connections.Tracker;
-using MonoTorrent.Trackers;
 using MonoTorrent.PiecePicking;
-using System.Net.Http;
-using System.Net.Sockets;
+using MonoTorrent.Trackers;
 using MtTorrent = MonoTorrent.Torrent;
 
 namespace NT.Torrent;
 
-/// <summary>NeoDM BitTorrent service: thin, validated wrapper over the MIT-licensed MonoTorrent engine.
+/// <summary>
+/// NeoDM BitTorrent service: thin, validated wrapper over the MIT-licensed MonoTorrent engine.
 /// Torrents are added (and magnets resolved) only after their names and paths pass validation, and no
-/// file is ever written outside the torrent's save directory. All public members are thread-safe.</summary>
-public sealed class TorrentService : IAsyncDisposable, IDisposable
+/// file is ever written outside the torrent's save directory. All public members are thread-safe.
+/// </summary>
+public sealed partial class TorrentService : IAsyncDisposable, IDisposable
 {
     sealed class Entry
     {
@@ -24,23 +26,51 @@ public sealed class TorrentService : IAsyncDisposable, IDisposable
         public required TorrentManager Manager;
         public required string SavePath;
         public bool Paused;
+        public bool PausedByQueue;
+        public bool ForceStarted;
         public string? Error;
         public long[] CachedFileDownloaded = [];
         public bool IsSequential;
+        public int QueueOrder;
+        public DateTimeOffset AddedUtc = DateTimeOffset.UtcNow;
+        public int MaxDownloadRate;
+        public int MaxUploadRate;
+        public readonly RateGate DownGate = new();
+        public readonly RateGate UpGate = new();
+        public long BaseUploaded;
+        public long BaseDownloaded;
+        public double SeedRatioLimit;
+        public string Category = "";
+        public List<string> Tags = [];
+        public List<string> WebSeeds = [];
+        public volatile bool Rechecking;
+        public double? RecheckProgress;
+        public int[]? CachedAvailabilityBuckets;
         public EventHandler<TorrentStateChangedEventArgs>? Handler;
+        public EventHandler<PeerConnectedEventArgs>? PeerConnectedHandler;
+        public EventHandler<PeerDisconnectedEventArgs>? PeerDisconnectedHandler;
+        public DateTimeOffset? LastReannounced;
     }
 
     readonly TorrentStateStore _store;
     readonly ClientEngine _engine;
     readonly SemaphoreSlim _gate = new(1, 1);
     readonly RateGate _downGate = new(), _upGate = new();
+    readonly PeerConnectionTracker _peerTracker = new();
+    readonly PeerFilterSet _peerFilter = new();
+    readonly CancellationTokenSource _disposeCts = new();
+    readonly List<Task> _backgroundTasks = [];
     readonly object _lock = new();
     readonly Dictionary<string, Entry> _entries = new();
     readonly Timer _timer;
     TorrentServiceOptions _options;
+    int _nextQueueOrder;
+    long _lastAvailPollTick;
+    int _reconciling;
     int _disposed;
 
     public static readonly TimeSpan DefaultMetadataTimeout = TimeSpan.FromSeconds(90);
+    public static readonly TimeSpan DefaultReannounceCooldown = TimeSpan.FromSeconds(30);
 
     /// <summary>Largest accepted .torrent file in bytes.</summary>
     public long MaxTorrentFileBytes { get; set; } = TorrentValidator.DefaultMaxTorrentFileBytes;
@@ -56,13 +86,21 @@ public sealed class TorrentService : IAsyncDisposable, IDisposable
         _store = new TorrentStateStore(stateDir);
         _options = options;
         _store.EnsureDirs();
+
+        if (!string.IsNullOrWhiteSpace(options.BlocklistPath))
+        {
+            try { _peerFilter.SetStaticBlocklist(IpBlocklist.LoadFromFile(options.BlocklistPath)); }
+            catch { _peerFilter.SetStaticBlocklist(IpBlocklist.Empty); }
+        }
+
         var b = new EngineSettingsBuilder
         {
             CacheDirectory = _store.CacheDir,
             AutoSaveLoadFastResume = true,
             AutoSaveLoadDhtCache = options.EnableDht,
             AutoSaveLoadMagnetLinkMetadata = true,
-            DiskCacheBytes = 32 * 1024 * 1024,
+            DiskCacheBytes = (int)Math.Min(int.MaxValue, (long)options.DiskCacheMegabytes * 1024 * 1024),
+            UsePartialFiles = options.UsePartialFiles,
         };
         ApplyEngine(b, options);
         _downGate.SetRate(options.MaxDownloadRate);
@@ -83,27 +121,49 @@ public sealed class TorrentService : IAsyncDisposable, IDisposable
         return svc;
     }
 
-    /// <summary>Peer connections (outgoing and accepted) pass through the service-wide <see cref="RateGate"/>s.</summary>
+    bool AllowLoopbackTargets
+    {
+        get
+        {
+            lock (_lock)
+                return _options.ListenAddress.Equals(IPAddress.Loopback) || _options.ListenAddress.Equals(IPAddress.IPv6Loopback);
+        }
+    }
+
+    IPAddress? GetBindAddress()
+    {
+        lock (_lock)
+        {
+            if (!string.IsNullOrWhiteSpace(_options.BindInterfaceIp) &&
+                IPAddress.TryParse(_options.BindInterfaceIp.Trim(), out var ip))
+            {
+                return ip;
+            }
+            return null;
+        }
+    }
+
+    /// <summary>Peer connections (outgoing and accepted) pass through global + per-torrent RateGates and IP filters.</summary>
     Factories CreateFactories()
     {
         var f = Factories.Default;
-        IPeerConnection Wrap(IPeerConnection c) => new ThrottledPeerConnection(c, _downGate, _upGate);
-        // The proxy is read per connection, so changing it in Options applies to every new connection immediately.
-        IPeerConnection Peer(Uri u) => PeerProxy is { } proxy ? new ProxiedPeerConnection(u, proxy) : Factories.Default.CreatePeerConnection(u)!;
+        IPeerConnection Wrap(IPeerConnection c) => new ThrottledPeerConnection(c, _downGate, _upGate, _peerTracker);
+        IPeerConnection Peer(Uri u) => PeerProxy is { IsEnabled: true } proxy
+            ? new ProxiedPeerConnection(u, proxy, _peerFilter)
+            : Factories.Default.CreatePeerConnection(u)!;
         return f.WithPeerConnectionCreator("ipv4", u => Wrap(Peer(u)))
                 .WithPeerConnectionCreator("ipv6", u => Wrap(Peer(u)))
-                .WithPeerConnectionListenerCreator(ep => new ThrottledListener(Factories.Default.CreatePeerConnectionListener(ep), _downGate, _upGate))
-                .WithHttpClientCreator(af => TrackerHttp.Create(TrackerProxy, af))
-                // The stock http/https tracker creators capture the default factory, so they would ignore the creator above: build the trackers here.
+                .WithPeerConnectionListenerCreator(ep => new ThrottledListener(Factories.Default.CreatePeerConnectionListener(ep), _downGate, _upGate, _peerTracker, _peerFilter))
+                .WithSocketConnectorCreator(() => new BoundSocketConnector(GetBindAddress, _peerFilter))
+                .WithHttpClientCreator(af => TrackerHttp.Create(TrackerProxy, af, GetBindAddress(), AllowLoopbackTargets))
                 .WithTrackerCreator("http", u => HttpTracker(u))
                 .WithTrackerCreator("https", u => HttpTracker(u))
-                // UDP cannot be tunnelled through HTTP/SOCKS5-CONNECT proxies; with a tracker proxy active, UDP trackers are skipped rather than leak the real address.
-                .WithTrackerCreator("udp", u => TrackerProxy is null ? Factories.Default.CreateTracker(u)! : new BlockedTracker(u));
+                .WithTrackerCreator("udp", u => TrackerProxy is { IsEnabled: true } ? new BlockedTracker(u) : Factories.Default.CreateTracker(u)!);
     }
 
     ITracker HttpTracker(Uri uri)
     {
-        HttpClient Client(AddressFamily family) => TrackerHttp.Create(TrackerProxy, family);
+        HttpClient Client(AddressFamily family) => TrackerHttp.Create(TrackerProxy, family, GetBindAddress(), AllowLoopbackTargets);
         return new Tracker(new HttpTrackerConnection(uri, Client, AddressFamily.InterNetwork), new HttpTrackerConnection(uri, Client, AddressFamily.InterNetworkV6));
     }
 
@@ -114,13 +174,15 @@ public sealed class TorrentService : IAsyncDisposable, IDisposable
 
     static void ApplyEngine(EngineSettingsBuilder b, TorrentServiceOptions o)
     {
-        b.ListenEndPoints = new Dictionary<string, IPEndPoint> { ["ipv4"] = new IPEndPoint(o.ListenAddress, o.ListenPort) };
-        b.DhtEndPoint = o.EnableDht ? new IPEndPoint(o.ListenAddress, o.ListenPort) : null;
+        var listenIp = IPAddress.TryParse(o.BindInterfaceIp?.Trim(), out var bindIp) ? bindIp : o.ListenAddress;
+        string familyKey = listenIp.AddressFamily == AddressFamily.InterNetworkV6 ? "ipv6" : "ipv4";
+        b.ListenEndPoints = new Dictionary<string, IPEndPoint> { [familyKey] = new IPEndPoint(listenIp, o.ListenPort) };
+        b.DhtEndPoint = o.EnableDht ? new IPEndPoint(listenIp, o.ListenPort) : null;
         b.AllowLocalPeerDiscovery = o.EnableLsd;
         b.AllowPortForwarding = o.EnablePortForwarding;
         b.AutoSaveLoadDhtCache = o.EnableDht;
-        // Rate limits are NOT passed to MonoTorrent (see RateGate): its limiter does not enforce the engine rate and
-        // starves other torrents after a limited one is stopped.
+        b.DiskCacheBytes = (int)Math.Min(int.MaxValue, (long)o.DiskCacheMegabytes * 1024 * 1024);
+        b.UsePartialFiles = o.UsePartialFiles;
         b.MaximumConnections = o.MaxConnections;
         b.AllowedEncryption = o.Encryption switch
         {
@@ -138,7 +200,6 @@ public sealed class TorrentService : IAsyncDisposable, IDisposable
             MaximumConnections = o.MaxConnections,
         }.ToSettings();
 
-    /// <summary>Re-applies per-torrent settings (PEX/DHT/connections). Call with the gate held.</summary>
     async Task ApplyTorrentSettingsAsync()
     {
         foreach (var e in Entries())
@@ -152,7 +213,7 @@ public sealed class TorrentService : IAsyncDisposable, IDisposable
 
     public TorrentServiceOptions Options { get { lock (_lock) return _options.Clone(); } }
 
-    /// <summary>Applies a validated change to the engine settings (port, DHT/PEX/LSD, encryption, limits).</summary>
+    /// <summary>Applies a validated change to engine settings and reloads queue/blocklist limits immediately.</summary>
     public async Task UpdateOptionsAsync(Action<TorrentServiceOptions> change)
     {
         ThrowIfDisposed();
@@ -162,13 +223,27 @@ public sealed class TorrentService : IAsyncDisposable, IDisposable
         {
             ThrowIfDisposed();
             var o = Options; change(o); o.Validate();
+            bool blocklistChanged = !string.Equals(o.BlocklistPath, _options.BlocklistPath, StringComparison.OrdinalIgnoreCase);
+
             var b = new EngineSettingsBuilder(_engine.Settings);
             ApplyEngine(b, o);
             await _engine.UpdateSettingsAsync(b.ToSettings());
             lock (_lock) _options = o;
             _downGate.SetRate(o.MaxDownloadRate);
             _upGate.SetRate(o.MaxUploadRate);
+
+            if (blocklistChanged)
+            {
+                var bl = !string.IsNullOrWhiteSpace(o.BlocklistPath)
+                    ? IpBlocklist.LoadFromFile(o.BlocklistPath)
+                    : IpBlocklist.Empty;
+                _peerFilter.SetStaticBlocklist(bl);
+                foreach (var banned in _peerFilter.BannedAddresses)
+                    _peerTracker.DisconnectBlocked(banned);
+            }
+
             await ApplyTorrentSettingsAsync();
+            await ReconcileQueueLockedAsync();
         }
         finally { _gate.Release(); }
         RaiseChanged();
@@ -192,8 +267,6 @@ public sealed class TorrentService : IAsyncDisposable, IDisposable
 
     // ------------------------------------------------------------------ add
 
-    /// <summary>Resolves the magnet's metadata (ut_metadata via DHT, trackers or LSD peers) without adding it.</summary>
-    /// <exception cref="TimeoutException">Metadata did not arrive within <paramref name="timeout"/>.</exception>
     public async Task<TorrentMetadata> FetchMetadataAsync(string magnetUri, TimeSpan? timeout = null, CancellationToken ct = default)
     {
         ThrowIfDisposed();
@@ -203,15 +276,18 @@ public sealed class TorrentService : IAsyncDisposable, IDisposable
             t.Files.Select(f => new TorrentMetadataFile(f.Path, f.Length)).ToList(), bytes);
     }
 
-    /// <summary>Resolves the magnet's metadata (validated, with timeout), then adds and starts the torrent.
-    /// Nothing is written to disk until metadata is validated. Pending (unresolved) magnets are not persisted.</summary>
     public async Task<TorrentJob> AddMagnetAsync(string magnetUri, string saveDir, TimeSpan? metadataTimeout = null,
         bool start = true, CancellationToken ct = default)
     {
         ThrowIfDisposed();
         var magnet = TorrentValidator.ParseMagnet(magnetUri);
+        var webSeeds = TorrentValidator.ParseMagnetWebSeeds(magnetUri, AllowLoopbackTargets);
         var dir = TorrentValidator.NormalizeSaveDir(saveDir);
         var (torrent, file) = await ResolveMagnetAsync(magnet, metadataTimeout ?? DefaultMetadataTimeout, ct);
+        if (webSeeds.Count > 0)
+        {
+            (torrent, file) = InjectWebSeeds(file, webSeeds);
+        }
         return await AddAsync(torrent, file, dir, start, null, null);
     }
 
@@ -233,6 +309,25 @@ public sealed class TorrentService : IAsyncDisposable, IDisposable
         var dir = TorrentValidator.NormalizeSaveDir(saveDir);
         var torrent = TorrentValidator.LoadTorrent(data, MaxTorrentFileBytes);
         return await AddAsync(torrent, data, dir, start, null, null);
+    }
+
+    (MtTorrent Torrent, byte[] Bytes) InjectWebSeeds(byte[] torrentBytes, IReadOnlyList<Uri> webSeeds)
+    {
+        var root = BEncodedValue.Decode<BEncodedDictionary>(torrentBytes);
+        BEncodedList urlList;
+        if (root.TryGetValue("url-list", out var raw) && raw is BEncodedList existing) urlList = existing;
+        else { urlList = new BEncodedList(); root["url-list"] = urlList; }
+
+        var existingSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in urlList)
+            if (item is BEncodedString s) existingSet.Add(s.Text);
+
+        foreach (var ws in webSeeds)
+            if (existingSet.Add(ws.AbsoluteUri))
+                urlList.Add((BEncodedString)ws.AbsoluteUri);
+
+        var updated = root.Encode();
+        return (TorrentValidator.LoadTorrent(updated, MaxTorrentFileBytes), updated);
     }
 
     async Task<(MtTorrent, byte[])> ResolveMagnetAsync(MagnetLink magnet, TimeSpan timeout, CancellationToken ct)
@@ -297,7 +392,7 @@ public sealed class TorrentService : IAsyncDisposable, IDisposable
     }
 
     async Task<TorrentJob> AddLockedAsync(MtTorrent torrent, byte[] fileBytes, string saveDir, bool start,
-        int[]? priorities, long[]? cached, bool persistTorrent, bool isSequential = false)
+        int[]? priorities, long[]? cached, bool persistTorrent, SavedTorrent? savedMeta = null)
     {
         var id = HashOf(torrent.InfoHashes);
         Directory.CreateDirectory(saveDir);
@@ -321,17 +416,56 @@ public sealed class TorrentService : IAsyncDisposable, IDisposable
         catch { await _engine.RemoveAsync(manager, RemoveMode.KeepAllData); throw; }
 
         if (persistTorrent) _store.WriteTorrent(id, fileBytes);
-        var entry = new Entry { Id = id, Manager = manager, SavePath = saveDir, Paused = !start, IsSequential = isSequential };
-        if (isSequential) await manager.ChangePickerAsync(new StreamingPieceRequester());
+
+        int assignedOrder;
+        lock (_lock) assignedOrder = savedMeta?.QueueOrder ?? _nextQueueOrder++;
+        if (savedMeta is not null && savedMeta.QueueOrder >= _nextQueueOrder)
+            _nextQueueOrder = savedMeta.QueueOrder + 1;
+
+        var seeds = torrent.HttpSeeds?.Select(u => u.AbsoluteUri).ToList() ?? [];
+        if (savedMeta?.WebSeeds is { Count: > 0 })
+        {
+            foreach (var ws in savedMeta.WebSeeds)
+                if (!seeds.Contains(ws, StringComparer.OrdinalIgnoreCase)) seeds.Add(ws);
+        }
+
+        var entry = new Entry
+        {
+            Id = id,
+            Manager = manager,
+            SavePath = saveDir,
+            Paused = !start,
+            PausedByQueue = savedMeta?.PausedByQueue ?? false,
+            ForceStarted = savedMeta?.ForceStarted ?? false,
+            IsSequential = savedMeta?.IsSequential ?? false,
+            QueueOrder = assignedOrder,
+            AddedUtc = savedMeta?.AddedUtc ?? DateTimeOffset.UtcNow,
+            MaxDownloadRate = savedMeta?.MaxDownloadRate ?? 0,
+            MaxUploadRate = savedMeta?.MaxUploadRate ?? 0,
+            BaseUploaded = savedMeta?.CumulativeUploaded ?? 0,
+            BaseDownloaded = savedMeta?.CumulativeDownloaded ?? 0,
+            SeedRatioLimit = savedMeta?.SeedRatioLimit ?? 0,
+            Category = savedMeta?.Category ?? "",
+            Tags = savedMeta?.Tags is { Count: > 0 } ? [.. savedMeta.Tags] : [],
+            WebSeeds = seeds
+        };
+        entry.DownGate.SetRate(entry.MaxDownloadRate);
+        entry.UpGate.SetRate(entry.MaxUploadRate);
+
+        if (entry.IsSequential) await manager.ChangePickerAsync(new StreamingPieceRequester());
         if (cached is not null && cached.Length == manager.Files.Count) entry.CachedFileDownloaded = cached;
         if (priorities is not null && priorities.Length == manager.Files.Count)
             for (int i = 0; i < priorities.Length; i++)
                 if (priorities[i] != (int)FilePriority.Normal)
                     await manager.SetFilePriorityAsync(manager.Files[i], ToMono((FilePriority)priorities[i]));
-        entry.Handler = (_, _) => RaiseChanged();
-        manager.TorrentStateChanged += entry.Handler;
+
+        AttachManagerHandlers(entry);
         lock (_lock) _entries[id] = entry;
-        if (start) await StartEntryAsync(entry);
+        if (start)
+        {
+            await StartEntryAsync(entry);
+            await ReconcileQueueLockedAsync();
+        }
         return Snapshot(entry);
     }
 
@@ -340,7 +474,7 @@ public sealed class TorrentService : IAsyncDisposable, IDisposable
     public IReadOnlyList<TorrentJob> List()
     {
         ThrowIfDisposed();
-        return Entries().Select(Snapshot).OrderBy(j => j.Name, StringComparer.OrdinalIgnoreCase).ToList();
+        return Entries().OrderBy(e => e.QueueOrder).ThenBy(e => e.Manager.Name, StringComparer.OrdinalIgnoreCase).Select(Snapshot).ToList();
     }
 
     public TorrentJob? Get(string id)
@@ -355,20 +489,23 @@ public sealed class TorrentService : IAsyncDisposable, IDisposable
     public Task PauseAsync(string id) => Control(id, async e =>
     {
         e.Paused = true;
-        await e.Manager.StopAsync(TimeSpan.FromSeconds(10)); // also writes fast-resume data
+        e.PausedByQueue = false;
+        e.ForceStarted = false;
+        await e.Manager.StopAsync(TimeSpan.FromSeconds(10));
+        await ReconcileQueueLockedAsync();
     });
 
     public Task ResumeAsync(string id) => Control(id, async e =>
     {
-        e.Paused = false; e.Error = null;
+        e.Paused = false;
+        e.PausedByQueue = false;
+        e.Error = null;
         await StartEntryAsync(e);
+        await ReconcileQueueLockedAsync();
     });
 
-    /// <summary>Removes the torrent. With <paramref name="deleteFiles"/>, deletes its downloaded files
-    /// (only paths verified to be inside the save directory) and now-empty folders.</summary>
     public async Task RemoveAsync(string id, bool deleteFiles) => await RemoveDetailedAsync(id, deleteFiles);
 
-    /// <summary>Same as <see cref="RemoveAsync"/> but reports how many of the torrent's files were deleted and how many could not be (locked/read-only).</summary>
     public async Task<(int Deleted, int Failed)> RemoveDetailedAsync(string id, bool deleteFiles)
     {
         (int Deleted, int Failed) report = (0, 0);
@@ -379,14 +516,15 @@ public sealed class TorrentService : IAsyncDisposable, IDisposable
             ThrowIfDisposed();
             var e = Require(id);
             var m = e.Manager;
-            m.TorrentStateChanged -= e.Handler;
-            try { await m.StopAsync(TimeSpan.FromSeconds(10)); } catch { /* removing anyway */ }
+            DetachManagerHandlers(e);
+            try { await m.StopAsync(TimeSpan.FromSeconds(10)); } catch { }
             var paths = m.Files.SelectMany(f => new[] { f.FullPath, f.DownloadCompleteFullPath, f.DownloadIncompleteFullPath })
                 .Where(p => !string.IsNullOrEmpty(p)).Distinct().ToList();
             await _engine.RemoveAsync(m, RemoveMode.CacheDataOnly);
             lock (_lock) _entries.Remove(id);
-            try { File.Delete(_store.TorrentPath(id)); } catch { /* best effort */ }
+            try { File.Delete(_store.TorrentPath(id)); } catch { }
             if (deleteFiles) report = DeleteFiles(e.SavePath, paths);
+            await ReconcileQueueLockedAsync();
             SaveState();
         }
         finally { _gate.Release(); }
@@ -429,23 +567,22 @@ public sealed class TorrentService : IAsyncDisposable, IDisposable
             await e.Manager.ChangePickerAsync(new StreamingPieceRequester());
         else
             await e.Manager.ChangePickerAsync(new StandardPieceRequester(new PieceRequesterSettings()));
-        if (wasRunning && !e.Paused)
+        if (wasRunning && !e.Paused && !e.PausedByQueue)
         {
             await StartEntryAsync(e);
         }
-        SaveState();
-        RaiseChanged();
     });
 
-    /// <summary>Adds a manual peer (e.g. a known LAN/loopback peer) to an existing torrent.</summary>
     public async Task<bool> AddPeerAsync(string id, IPEndPoint peer)
     {
         ThrowIfDisposed();
         var e = Require(id);
-        return await e.Manager.AddPeerAsync(new PeerInfo(new Uri($"ipv4://{peer}")));
+        if (_peerFilter.IsBlocked(peer.Address)) return false;
+        string scheme = peer.AddressFamily == AddressFamily.InterNetworkV6 ? "ipv6" : "ipv4";
+        string host = peer.AddressFamily == AddressFamily.InterNetworkV6 ? $"[{peer.Address}]" : peer.Address.ToString();
+        return await e.Manager.AddPeerAsync(new PeerInfo(new Uri($"{scheme}://{host}:{peer.Port}")));
     }
 
-    /// <summary>Returns the configured trackers and their current state for this torrent.</summary>
     public IReadOnlyList<TorrentTrackerInfo> GetTrackers(string id)
     {
         ThrowIfDisposed();
@@ -465,19 +602,24 @@ public sealed class TorrentService : IAsyncDisposable, IDisposable
                     tracker.WarningMessage ?? "",
                     tracker.FailureMessage ?? "",
                     tracker.UpdateInterval,
-                    tierIndex
+                    tierIndex,
+                    tracker.MinUpdateInterval,
+                    tracker.TimeSinceLastAnnounce
                 ));
             }
         }
         return result;
     }
 
-    /// <summary>Returns active peer connections and their telemetry for this torrent.</summary>
     public async Task<IReadOnlyList<TorrentPeerInfo>> GetPeersAsync(string id)
     {
         ThrowIfDisposed();
         var e = Require(id);
         var list = await e.Manager.GetPeersAsync();
+        if (e.Manager.Torrent is { } t && t.PieceCount() > 0)
+        {
+            e.CachedAvailabilityBuckets = BuildPieceAvailabilityBuckets(t.PieceCount(), list);
+        }
         var result = new List<TorrentPeerInfo>(list.Count);
         foreach (var peer in list)
         {
@@ -488,23 +630,68 @@ public sealed class TorrentService : IAsyncDisposable, IDisposable
                 peer.Monitor?.UploadRate ?? 0,
                 peer.BitField?.PercentComplete ?? 0,
                 peer.IsSeeder,
-                peer.EncryptionType != 0
+                peer.EncryptionType != 0,
+                peer.ConnectionDirection.ToString(),
+                peer.IsChoking,
+                peer.AmChoking,
+                peer.IsInterested,
+                peer.AmInterested,
+                peer.Monitor?.DataBytesReceived ?? 0,
+                peer.Monitor?.DataBytesSent ?? 0
             ));
         }
         return result;
     }
 
-    /// <summary>Adds a tracker to the torrent's tracker manager.</summary>
-    public async Task AddTrackerAsync(string id, Uri trackerUri)
+    public async Task<TorrentReannounceResult> ReannounceAsync(string id, bool force = false)
     {
         ThrowIfDisposed();
         var e = Require(id);
-        if (e.Manager.TrackerManager is { } tm)
+        if (e.Manager.TrackerManager is not { } tm)
         {
-            await tm.AddTrackerAsync(trackerUri);
-            RaiseChanged();
+            return new TorrentReannounceResult(false, 0, null, null, "Tracker manager unavailable.");
         }
+
+        var now = DateTimeOffset.UtcNow;
+        if (!force && e.LastReannounced.HasValue)
+        {
+            var elapsed = now - e.LastReannounced.Value;
+            if (elapsed < DefaultReannounceCooldown)
+            {
+                var remaining = DefaultReannounceCooldown - elapsed;
+                return new TorrentReannounceResult(false, 0, remaining, e.LastReannounced, $"Cooldown active ({Math.Ceiling(remaining.TotalSeconds)}s remaining).");
+            }
+        }
+
+        int eligibleCount = 0;
+        if (tm.Tiers is { } tiers)
+        {
+            foreach (var tier in tiers)
+            {
+                foreach (var tracker in tier.Trackers)
+                {
+                    if (tracker.TimeSinceLastAnnounce >= tracker.MinUpdateInterval || tracker.TimeSinceLastAnnounce == TimeSpan.MaxValue)
+                        eligibleCount++;
+                }
+            }
+        }
+
+        await tm.AnnounceAsync(CancellationToken.None);
+        try { await tm.ScrapeAsync(CancellationToken.None); } catch { }
+
+        e.LastReannounced = DateTimeOffset.UtcNow;
+        RaiseChanged();
+
+        return new TorrentReannounceResult(true, eligibleCount, null, e.LastReannounced, "Trackers updated successfully.");
     }
+
+    public DateTimeOffset? GetLastReannounced(string id)
+    {
+        ThrowIfDisposed();
+        return Require(id).LastReannounced;
+    }
+
+    public Task AddTrackerAsync(string id, Uri trackerUri) => AddTrackersAsync(id, [trackerUri.ToString()]);
 
     async Task Control(string id, Func<Entry, Task> action)
     {
@@ -546,13 +733,13 @@ public sealed class TorrentService : IAsyncDisposable, IDisposable
         var dirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var p in paths)
         {
-            if (!TorrentValidator.IsInside(saveDir, p)) continue; // never touch anything outside the save dir
-            try { if (File.Exists(p)) { File.Delete(p); deleted++; } } catch { failed++; /* locked/readonly: leave it */ }
+            if (!TorrentValidator.IsInside(saveDir, p)) continue;
+            try { if (File.Exists(p)) { File.Delete(p); deleted++; } } catch { failed++; }
             for (var d = Path.GetDirectoryName(Path.GetFullPath(p)); d is not null && TorrentValidator.IsInside(saveDir, d); d = Path.GetDirectoryName(d))
                 dirs.Add(d);
         }
         foreach (var d in dirs.OrderByDescending(x => x.Length))
-            try { Directory.Delete(d, false); } catch { /* not empty or in use */ }
+            try { Directory.Delete(d, false); } catch { }
         return (deleted, failed);
     }
 
@@ -565,6 +752,26 @@ public sealed class TorrentService : IAsyncDisposable, IDisposable
     }
 
     List<Entry> Entries() { lock (_lock) return _entries.Values.ToList(); }
+
+    static bool IsCompleteLocked(Entry e)
+    {
+        var files = e.Manager.Files;
+        bool live = e.Manager.HashChecked;
+        long selected = 0, selectedDone = 0;
+        bool anySelected = false;
+        for (int i = 0; i < files.Count; i++)
+        {
+            var f = files[i];
+            if (f.Priority == Priority.DoNotDownload) continue;
+            anySelected = true;
+            long done = live
+                ? (f.BitField.AllTrue ? f.Length : (long)(f.Length * f.BitField.PercentComplete / 100.0))
+                : (i < e.CachedFileDownloaded.Length ? e.CachedFileDownloaded[i] : 0);
+            selected += f.Length;
+            selectedDone += done;
+        }
+        return files.Count > 0 && anySelected && (selected == 0 || selectedDone >= selected);
+    }
 
     TorrentJob Snapshot(Entry e)
     {
@@ -586,7 +793,11 @@ public sealed class TorrentService : IAsyncDisposable, IDisposable
         }
         bool complete = list.Count > 0 && list.Any(f => f.Selected) && (selected == 0 || selectedDone >= selected);
         string? error = e.Error ?? m.Error?.Exception?.Message;
-        var state = (error != null || m.State == TorrentState.Error) ? "Failed" : m.State switch
+        string state;
+        if (e.Rechecking) state = "Checking";
+        else if (error != null || m.State == TorrentState.Error) state = "Failed";
+        else if (e.PausedByQueue && !e.Paused) state = "Queued";
+        else state = m.State switch
         {
             TorrentState.Hashing or TorrentState.HashingPaused or TorrentState.FetchingHashes => "Checking",
             TorrentState.Downloading => complete ? "Seeding" : "Downloading",
@@ -595,11 +806,30 @@ public sealed class TorrentService : IAsyncDisposable, IDisposable
             _ => complete ? "Completed" : "Paused",
         };
         bool active = state is "Downloading" or "Seeding" or "Checking" or "Queued";
-        return new TorrentJob(e.Id, m.Name, e.SavePath, total, selected, downloaded,
-            selected == 0 ? 0 : Math.Min(100, selectedDone * 100.0 / selected),
+        double progress = e.Rechecking && e.RecheckProgress.HasValue
+            ? Math.Clamp(e.RecheckProgress.Value, 0, 100)
+            : (selected == 0 ? 0 : Math.Min(100, selectedDone * 100.0 / selected));
+
+        long totalUploaded = e.BaseUploaded + m.Monitor.DataBytesSent;
+        long totalDownloaded = Math.Max(downloaded, e.BaseDownloaded + m.Monitor.DataBytesReceived);
+        double ratio = (double)totalUploaded / Math.Max(1, downloaded > 0 ? downloaded : totalDownloaded);
+
+        int pieceCount = m.Torrent?.PieceCount() ?? 0;
+        long pieceLength = m.Torrent?.PieceLength ?? 0;
+        var completionBuckets = BuildPieceCompletionBuckets(m, e);
+
+        return new TorrentJob(
+            e.Id, m.Name, e.SavePath, total, selected, downloaded,
+            progress,
             active ? m.Monitor.DownloadRate : 0, active ? m.Monitor.UploadRate : 0,
             m.Peers.Seeds, m.Peers.Leechs, m.OpenConnections,
-            (double)m.Monitor.DataBytesSent / Math.Max(1, downloaded), state, error, list, e.IsSequential);
+            ratio, state, error, list, e.IsSequential,
+            e.QueueOrder, e.ForceStarted, e.MaxDownloadRate, e.MaxUploadRate,
+            totalUploaded, totalDownloaded, e.SeedRatioLimit, e.Category, [.. e.Tags],
+            completionBuckets, e.CachedAvailabilityBuckets ?? [],
+            pieceCount, pieceLength,
+            m.Torrent?.Comment ?? "", m.Torrent?.CreatedBy ?? "",
+            m.TrackerManager?.Private ?? false, [.. e.WebSeeds], e.AddedUtc);
     }
 
     static string HashOf(InfoHashes h) => Convert.ToHexString(h.V1OrV2.Span).ToLowerInvariant();
@@ -624,17 +854,34 @@ public sealed class TorrentService : IAsyncDisposable, IDisposable
 
     void SaveState()
     {
-        var st = new SavedState();
-        foreach (var e in Entries())
+        var st = new SavedState
+        {
+            BannedIps = _peerFilter.BannedAddresses.Select(ip => ip.ToString()).ToList()
+        };
+        foreach (var e in Entries().OrderBy(x => x.QueueOrder))
         {
             var s = Snapshot(e);
             if (e.Manager.HashChecked) e.CachedFileDownloaded = s.Files.Select(f => f.DownloadedBytes).ToArray();
             st.Torrents.Add(new SavedTorrent
             {
-                Id = e.Id, SavePath = e.SavePath, TorrentFile = e.Id + ".torrent",
+                Id = e.Id,
+                SavePath = e.SavePath,
+                TorrentFile = e.Id + ".torrent",
                 Priorities = s.Files.Select(f => (int)f.Priority).ToArray(),
                 FileDownloaded = e.CachedFileDownloaded.Length == s.Files.Count ? e.CachedFileDownloaded : s.Files.Select(f => f.DownloadedBytes).ToArray(),
                 IsSequential = e.IsSequential,
+                AddedUtc = e.AddedUtc,
+                QueueOrder = e.QueueOrder,
+                ForceStarted = e.ForceStarted,
+                PausedByQueue = e.PausedByQueue,
+                MaxDownloadRate = e.MaxDownloadRate,
+                MaxUploadRate = e.MaxUploadRate,
+                CumulativeUploaded = e.BaseUploaded + e.Manager.Monitor.DataBytesSent,
+                CumulativeDownloaded = e.BaseDownloaded + e.Manager.Monitor.DataBytesReceived,
+                SeedRatioLimit = e.SeedRatioLimit,
+                Category = e.Category,
+                Tags = [.. e.Tags],
+                WebSeeds = [.. e.WebSeeds],
             });
         }
         _store.Save(st);
@@ -645,6 +892,10 @@ public sealed class TorrentService : IAsyncDisposable, IDisposable
         var warnings = new List<string>();
         var st = _store.Load(out var w);
         if (w is not null) warnings.Add(w);
+        foreach (var ipStr in st.BannedIps)
+        {
+            if (IPAddress.TryParse(ipStr, out var bip)) _peerFilter.Ban(bip);
+        }
         await _gate.WaitAsync();
         try
         {
@@ -657,7 +908,7 @@ public sealed class TorrentService : IAsyncDisposable, IDisposable
                     var torrent = TorrentValidator.LoadTorrent(bytes, MaxTorrentFileBytes);
                     if (HashOf(torrent.InfoHashes) != s.Id) throw new TorrentRejectedException("stored torrent does not match its id");
                     var dir = TorrentValidator.NormalizeSaveDir(s.SavePath);
-                    await AddLockedAsync(torrent, bytes, dir, start: false, s.Priorities, s.FileDownloaded, persistTorrent: false, isSequential: s.IsSequential);
+                    await AddLockedAsync(torrent, bytes, dir, start: false, s.Priorities, s.FileDownloaded, persistTorrent: false, savedMeta: s);
                 }
                 catch (Exception ex)
                 {
@@ -676,10 +927,54 @@ public sealed class TorrentService : IAsyncDisposable, IDisposable
         if (Volatile.Read(ref _disposed) != 0) return;
         try
         {
-            if (Entries().Any(e => e.Manager.State is TorrentState.Downloading or TorrentState.Seeding or TorrentState.Hashing or TorrentState.Starting))
-                RaiseChanged();
+            var entries = Entries();
+            bool anyActive = entries.Any(e => e.Rechecking || e.Manager.State is TorrentState.Downloading or TorrentState.Seeding or TorrentState.Hashing or TorrentState.Starting);
+            if (anyActive) RaiseChanged();
+
+            // Check ratio limits & refresh availability roughly every 3s without blocking Timer
+            long nowTick = Environment.TickCount64;
+            bool pollAvail = nowTick - Interlocked.Read(ref _lastAvailPollTick) >= 3000;
+            if (pollAvail) Interlocked.Exchange(ref _lastAvailPollTick, nowTick);
+
+            foreach (var e in entries)
+            {
+                if (e.SeedRatioLimit > 0 && !e.Paused && !e.Rechecking && IsCompleteLocked(e))
+                {
+                    var snap = Snapshot(e);
+                    if (snap.Ratio >= e.SeedRatioLimit)
+                    {
+                        TrackBackgroundTask(Task.Run(() => PauseAsync(e.Id)));
+                    }
+                }
+                if (pollAvail && e.Manager.State is TorrentState.Downloading or TorrentState.Seeding)
+                {
+                    TrackBackgroundTask(RefreshPeerAvailabilityAsync(e));
+                }
+            }
         }
-        catch { /* timer must never throw */ }
+        catch { }
+    }
+
+    async Task RefreshPeerAvailabilityAsync(Entry e)
+    {
+        try
+        {
+            if (Volatile.Read(ref _disposed) != 0) return;
+            var t = e.Manager.Torrent;
+            if (t is null || t.PieceCount() <= 0) return;
+            var peers = await e.Manager.GetPeersAsync().ConfigureAwait(false);
+            e.CachedAvailabilityBuckets = BuildPieceAvailabilityBuckets(t.PieceCount(), peers);
+        }
+        catch { }
+    }
+
+    void TrackBackgroundTask(Task t)
+    {
+        lock (_lock) _backgroundTasks.Add(t);
+        t.ContinueWith(done =>
+        {
+            lock (_lock) _backgroundTasks.Remove(done);
+        }, TaskScheduler.Default);
     }
 
     void RaiseChanged()
@@ -690,29 +985,39 @@ public sealed class TorrentService : IAsyncDisposable, IDisposable
         ThreadPool.QueueUserWorkItem(_ =>
         {
             if (Volatile.Read(ref _disposed) != 0) return;
-            try { h(this, EventArgs.Empty); } catch { /* subscriber errors never break the engine */ }
+            try { h(this, EventArgs.Empty); } catch { }
         });
     }
 
     void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
-    /// <summary>Stops all torrents (writing fast-resume data), saves the torrent list and releases the engine. Idempotent.</summary>
+    /// <summary>Stops all torrents (writing fast-resume data), waits for background tasks, saves state, and releases the engine.</summary>
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         await _timer.DisposeAsync();
+        try { _disposeCts.Cancel(); } catch { }
+
+        Task[] pending;
+        lock (_lock) pending = [.. _backgroundTasks];
+        if (pending.Length > 0)
+        {
+            try { await Task.WhenAll(pending).WaitAsync(TimeSpan.FromSeconds(5)); } catch { }
+        }
+
         await _gate.WaitAsync();
         try
         {
             foreach (var e in Entries())
             {
-                if (e.Handler is not null) e.Manager.TorrentStateChanged -= e.Handler;
-                try { await e.Manager.StopAsync(TimeSpan.FromSeconds(10)); } catch { /* shutting down */ }
+                DetachManagerHandlers(e);
+                try { await e.Manager.StopAsync(TimeSpan.FromSeconds(10)); } catch { }
             }
-            try { SaveState(); } catch { /* shutting down */ }
-            try { _engine.Dispose(); } catch { /* shutting down */ }
+            try { SaveState(); } catch { }
+            try { _engine.Dispose(); } catch { }
         }
         finally { _gate.Release(); }
+        _disposeCts.Dispose();
     }
 
     public void Dispose() => Task.Run(() => DisposeAsync().AsTask()).GetAwaiter().GetResult();

@@ -284,15 +284,15 @@ public partial class MiniWidgetWindow : Window
             };
             anim.Completed += (_, _) =>
             {
-                Hide();
                 _options.OnClose?.Invoke();
+                Close();
             };
             BeginAnimation(OpacityProperty, anim);
         }
         else
         {
-            Hide();
             _options.OnClose?.Invoke();
+            Close();
         }
     }
 

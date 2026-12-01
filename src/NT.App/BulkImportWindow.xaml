@@ -4,6 +4,12 @@
     <TextBox Grid.Row="1" x:Name="UrlsInput" AcceptsReturn="True" VerticalContentAlignment="Top" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="One download URL per line"/>
     <TextBlock Grid.Row="2" x:Name="Summary" Text="Nothing imported yet." TextWrapping="Wrap" Margin="0,12,0,8" AutomationProperties.LiveSetting="Polite"/>
     <ListBox Grid.Row="3" x:Name="Results" AutomationProperties.Name="Per-line import results"><ListBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="8"/></DataTemplate></ListBox.ItemTemplate></ListBox>
-    <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0"><Button x:Name="CloseButton" Content="Close" IsCancel="True" Margin="0,0,8,0"/><Button x:Name="ImportButton" Content="_Import valid URLs" IsDefault="True" Click="Import_Click" Style="{StaticResource PrimaryButton}" local:Ui.Icon="{StaticResource IconList}"/></StackPanel>
+    <DockPanel Grid.Row="4" Margin="0,16,0,0">
+      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button x:Name="CloseButton" Content="Close" IsCancel="True" Margin="0,0,8,0"/><Button x:Name="ImportButton" Content="_Import valid URLs" IsDefault="True" Click="Import_Click" Style="{StaticResource PrimaryButton}" local:Ui.Icon="{StaticResource IconList}"/></StackPanel>
+      <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+        <Label Content="_Queue:" Target="{Binding ElementName=QueueCombo}" Foreground="{DynamicResource InkBrush}" Padding="0" Margin="0,0,8,0" VerticalAlignment="Center"/>
+        <ComboBox x:Name="QueueCombo" Width="210" AutomationProperties.Name="Target download queue"/>
+      </StackPanel>
+    </DockPanel>
   </Grid>
 </Window>

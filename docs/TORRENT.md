@@ -104,3 +104,11 @@ MonoTorrent 3.0.2 has no proxy support of its own (no proxy/SOCKS types anywhere
 | Incoming peer connections | No | The listener is unchanged; peers can still connect to you directly |
 
 Tests (`tests/NDM.Torrent.Tests`): a local fixture proxy (SOCKS5 with auth, HTTP CONNECT, HTTP forward) proves that a full torrent download and an HTTP tracker announce really pass through it, that a bad proxy login does not fall back to a direct connection, and that changing the proxy applies live.
+
+## 1.5.0 Pro Capabilities
+
+- **Queue Caps, Ordering & Force Start**: Enforces configurable `MaxActiveDownloads` and `MaxActiveSeeds`, persists cumulative upload/download totals for seed ratio auto-pause across restarts, supports queue position reordering (`MoveQueueAsync`), and allows bypassing queue limits via `ForceStartAsync`.
+- **Dual-Layer Rate Limiting**: Applies global service `RateGate` buckets together with per-torrent download/upload `RateGate` gates without deadlocking stopped transfers.
+- **Maintenance & Authoring**: Asynchronous unlocked `RecheckAsync`, cross-volume rollback-safe `MoveStorageAsync` + optional auto-move on completion, batch tracker add/remove (guarded on `Private` torrents), `CreateTorrentAsync` (`V1` and `V1+V2` hybrid `.torrent` generation), and piece completion/availability bucket computation for UI heatmaps.
+- **BEP 19 WebSeeds & RSS**: Parses `&ws=` / `&as=` HTTP/HTTPS WebSeeds from magnets (guarded by `SsrfHttpGuard` and Range length limits), plus `TorrentRssService` (`XmlReader` with `DtdProcessing.Prohibit` and `RegexOptions.NonBacktracking` auto-download filters).
+- **Networking & Peer Hygiene**: CIDR and PeerGuardian `.p2p` `IpBlocklist` binary-searched across IPv4/IPv6 with IPv4-mapped normalization, runtime peer IP banning with immediate disconnect, and NIC IP binding (`BindInterfaceAddress`).

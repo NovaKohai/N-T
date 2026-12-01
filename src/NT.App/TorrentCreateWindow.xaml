@@ -1,0 +1,79 @@
+<Window Style="{StaticResource {x:Type Window}}" x:Class="NT.App.TorrentCreateWindow" Icon="Assets/NT.ico"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:NT.App"
+        Title="Create Torrent" Width="560" Height="560" MinWidth="480" MinHeight="480"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
+  <Grid Margin="20">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+      <StackPanel Margin="0,0,10,0">
+        <TextBlock Text="Create .torrent file" Style="{StaticResource DialogHeading}"/>
+        <TextBlock Text="Package a file or directory for sharing via BitTorrent trackers or WebSeeds." Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,4,0,14"/>
+
+        <Label Content="Source file or _folder" Target="{Binding ElementName=SourceBox}" Padding="0,0,0,4" Foreground="{DynamicResource InkBrush}"/>
+        <Grid Margin="0,0,0,12">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="Auto"/>
+          </Grid.ColumnDefinitions>
+          <TextBox x:Name="SourceBox" MinHeight="32" Padding="8,5" AutomationProperties.Name="Source path"/>
+          <Button Grid.Column="1" Content="_File…" Click="PickFile_Click" MinHeight="32" Margin="6,0,0,0" local:Ui.Icon="{StaticResource IconFile}"/>
+          <Button Grid.Column="2" Content="Fol_der…" Click="PickFolder_Click" MinHeight="32" Margin="6,0,0,0" local:Ui.Icon="{StaticResource IconFolder}"/>
+        </Grid>
+
+        <Label Content="_Output .torrent path" Target="{Binding ElementName=OutputBox}" Padding="0,0,0,4" Foreground="{DynamicResource InkBrush}"/>
+        <Grid Margin="0,0,0,12">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+          </Grid.ColumnDefinitions>
+          <TextBox x:Name="OutputBox" MinHeight="32" Padding="8,5" AutomationProperties.Name="Output torrent path"/>
+          <Button Grid.Column="1" Content="Bro_wse…" Click="PickOutput_Click" MinHeight="32" Margin="6,0,0,0" local:Ui.Icon="{StaticResource IconFolder}"/>
+        </Grid>
+
+        <Grid Margin="0,0,0,12">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="16"/>
+            <ColumnDefinition Width="*"/>
+          </Grid.ColumnDefinitions>
+          <StackPanel>
+            <Label Content="_Piece size" Target="{Binding ElementName=PieceSizeBox}" Padding="0,0,0,4" Foreground="{DynamicResource InkBrush}"/>
+            <ComboBox x:Name="PieceSizeBox" MinHeight="32" AutomationProperties.Name="Piece size"/>
+          </StackPanel>
+          <StackPanel Grid.Column="2">
+            <Label Content="_Comment (optional)" Target="{Binding ElementName=CommentBox}" Padding="0,0,0,4" Foreground="{DynamicResource InkBrush}"/>
+            <TextBox x:Name="CommentBox" MinHeight="32" Padding="8,5" AutomationProperties.Name="Comment"/>
+          </StackPanel>
+        </Grid>
+
+        <Label Content="_Trackers (one URL per line)" Target="{Binding ElementName=TrackersBox}" Padding="0,0,0,4" Foreground="{DynamicResource InkBrush}"/>
+        <TextBox x:Name="TrackersBox" AcceptsReturn="True" Height="72" MinHeight="60" Padding="8,6" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" Margin="0,0,0,10" AutomationProperties.Name="Trackers"/>
+
+        <Label Content="_WebSeeds (optional HTTP/HTTPS URLs, one per line)" Target="{Binding ElementName=WebSeedsBox}" Padding="0,0,0,4" Foreground="{DynamicResource InkBrush}"/>
+        <TextBox x:Name="WebSeedsBox" AcceptsReturn="True" Height="56" MinHeight="48" Padding="8,6" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" Margin="0,0,0,12" AutomationProperties.Name="WebSeeds"/>
+
+        <CheckBox x:Name="PrivateCheck" Content="_Private torrent (disable DHT and peer exchange)" Margin="0,0,0,6"/>
+        <CheckBox x:Name="HybridCheck" Content="Create V1+V2 _hybrid torrent (slower hashing)" Margin="0,0,0,6"/>
+        <CheckBox x:Name="StartSeedingCheck" Content="Start _seeding created torrent immediately" Margin="0,0,0,4"/>
+      </StackPanel>
+    </ScrollViewer>
+
+    <StackPanel Grid.Row="1" Margin="0,10,0,0">
+      <ProgressBar x:Name="HashProgress" Height="6" Maximum="100" Value="0" Visibility="Collapsed" Margin="0,0,0,6"/>
+      <TextBlock x:Name="StatusText" Style="{StaticResource Muted}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+      <TextBlock x:Name="ErrorText" Foreground="{DynamicResource ErrorBrush}" TextWrapping="Wrap" Margin="0,2,0,0" AutomationProperties.LiveSetting="Assertive"/>
+    </StackPanel>
+
+    <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+      <Button x:Name="CancelButton" Content="_Cancel" IsCancel="True" Click="Cancel_Click" MinWidth="84" Margin="0,0,8,0"/>
+      <Button x:Name="CreateButton" Content="Cre_ate Torrent" IsDefault="True" Click="Create_Click" Style="{StaticResource PrimaryButton}" local:Ui.Icon="{StaticResource IconMagnet}"/>
+    </StackPanel>
+  </Grid>
+</Window>

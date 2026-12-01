@@ -8,9 +8,9 @@
 
     <Property Id="ARPCOMMENTS" Value="N&amp;T download manager (MIT License)" />
     <Property Id="ARPPRODUCTICON" Value="NTIcon" />
-    <Property Id="RUN_AT_STARTUP" Value="1" />
-    <Property Id="DESKTOP_SHORTCUT" Value="0" />
-    <Property Id="INSTALL_POLICY" Value="$(PolicyDefault)" />
+    <Property Id="RUN_AT_STARTUP" Value="1" Secure="yes" />
+    <Property Id="DESKTOP_SHORTCUT" Value="0" Secure="yes" />
+    <Property Id="INSTALL_POLICY" Value="$(PolicyDefault)" Secure="yes" />
     <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
     <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Set up the N&amp;T browser extension now" />
     <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
@@ -23,6 +23,7 @@
         <Directory Id="HostDir" Name="host" />
         <Directory Id="ExtensionDir" Name="extension">
           <Directory Id="UnpackedDir" Name="unpacked" />
+          <Directory Id="FirefoxExtDir" Name="firefox" />
         </Directory>
       </Directory>
     </StandardDirectory>
@@ -36,7 +37,7 @@
       </Component>
     </ComponentGroup>
     <ComponentGroup Id="HostFiles" Directory="HostDir">
-      <Files Include="$(HostDir)\**"><Exclude Files="$(HostDir)\**\*.pdb" /><Exclude Files="$(HostDir)\bridge-config.json" /><Exclude Files="$(HostDir)\com.ndm.bridge.json" /><Exclude Files="$(HostDir)\com.nt.bridge.json" /></Files>
+      <Files Include="$(HostDir)\**"><Exclude Files="$(HostDir)\**\*.pdb" /><Exclude Files="$(HostDir)\bridge-config.json" /><Exclude Files="$(HostDir)\com.ndm.bridge.json" /><Exclude Files="$(HostDir)\com.nt.bridge.json" /><Exclude Files="$(HostDir)\com.ndm.bridge.firefox.json" /><Exclude Files="$(HostDir)\com.nt.bridge.firefox.json" /></Files>
       <Component Id="HostConfigs" Guid="{0E3C5B7A-6D1F-4B8A-A7E2-91C4D5F60B12}">
         <File Id="BridgeConfig" Name="bridge-config.json" Source="payload\bridge-config.json" />
         <File Id="HostManifest" Name="com.ndm.bridge.json" Source="payload\com.ndm.bridge.json" />
@@ -53,6 +54,9 @@
     </ComponentGroup>
     <ComponentGroup Id="UnpackedFiles" Directory="UnpackedDir">
       <Files Include="$(ExtDir)\**" />
+    </ComponentGroup>
+    <ComponentGroup Id="FirefoxExtFiles" Directory="FirefoxExtDir">
+      <Files Include="$(FfExtDir)\**" />
     </ComponentGroup>
     <ComponentGroup Id="Scripts" Directory="INSTALLFOLDER">
       <Component Id="ScriptFiles" Guid="{C84B1A0F-92D3-4E57-B6A8-0F3E7D215C69}">
@@ -120,20 +124,20 @@
     <!-- Generates host manifest / bridge-config / update.xml for the chosen install dir; optional forcelist policy (INSTALL_POLICY=1). -->
     <CustomAction Id="Configure" DllEntry="WixQuietExec64" BinaryRef="Wix4UtilCA_X64" Execute="deferred" Impersonate="no" Return="check" />
     <SetProperty Id="Configure" Sequence="execute" Before="Configure" Condition="NOT REMOVE~=&quot;ALL&quot;"
-      Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]configure.ps1&quot; -Dir &quot;[INSTALLFOLDER].&quot; -AppExe &quot;$(AppExe)&quot; -ExtId $(ExtId) -Version $(Version) -Policy [INSTALL_POLICY]" />
+      Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]configure.ps1&quot; -Dir &quot;[INSTALLFOLDER].&quot; -AppExe &quot;$(AppExe)&quot; -ExtId &quot;$(ExtId)&quot; -Version &quot;$(Version)&quot; -Policy &quot;[INSTALL_POLICY]&quot;" />
     <CustomAction Id="Unconfigure" DllEntry="WixQuietExec64" BinaryRef="Wix4UtilCA_X64" Execute="deferred" Impersonate="no" Return="ignore" />
-    <SetProperty Id="Unconfigure" Sequence="execute" Before="Unconfigure" Condition="REMOVE~=&quot;ALL&quot;"
-      Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]configure.ps1&quot; -Dir &quot;[INSTALLFOLDER].&quot; -ExtId $(ExtId) -Uninstall" />
+    <SetProperty Id="Unconfigure" Sequence="execute" Before="Unconfigure" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE"
+      Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]configure.ps1&quot; -Dir &quot;[INSTALLFOLDER].&quot; -ExtId &quot;$(ExtId)&quot; -Uninstall" />
     <InstallExecuteSequence>
       <Custom Action="Configure" After="InstallFiles" Condition="NOT REMOVE~=&quot;ALL&quot;" />
-      <Custom Action="Unconfigure" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="Unconfigure" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
     </InstallExecuteSequence>
 
     <!-- Running app: closed automatically before any file is touched (no prompt, no manual step). Runs as an immediate action before
          InstallValidate so it is also in effect before the old version is removed during an in-place upgrade. Open downloads are
          interrupted and can be resumed. Silent and interactive installs behave the same. -->
     <CustomAction Id="StopNeoDM" DllEntry="WixQuietExec64" BinaryRef="Wix4UtilCA_X64" Execute="immediate" Return="ignore" />
-    <SetProperty Id="StopNeoDM" Sequence="execute" Before="StopNeoDM" Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command &quot;Get-Process -Name NT,NeoDM,NT.NativeHost,NDM.NativeHost -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; if (Test-Path 'C:\Program Files\NeoDM') { Remove-Item -LiteralPath 'C:\Program Files\NeoDM' -Recurse -Force -ErrorAction SilentlyContinue }; Start-Sleep -Seconds 1; exit 0&quot;" />
+    <SetProperty Id="StopNeoDM" Sequence="execute" Before="StopNeoDM" Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command &quot;Get-Process -Name NT,NeoDM,NT.NativeHost,NDM.NativeHost -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1; exit 0&quot;" />
 
     <!-- Launch NeoDM after install AND upgrade (not uninstall), exactly once, never elevated: the elevated installer asks the user's own
          Explorer shell to start it, so it runs with the normal user token in the interactive session. NO_LAUNCH=1 or a SYSTEM-account
@@ -153,6 +157,7 @@
       <ComponentGroupRef Id="HostFiles" />
       <ComponentGroupRef Id="ExtensionFiles" />
       <ComponentGroupRef Id="UnpackedFiles" />
+      <ComponentGroupRef Id="FirefoxExtFiles" />
       <ComponentGroupRef Id="Scripts" />
       <ComponentGroupRef Id="Shortcuts" />
       <ComponentGroupRef Id="Registration" />

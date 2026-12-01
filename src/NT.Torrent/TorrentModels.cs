@@ -33,6 +33,18 @@ public sealed class TorrentServiceOptions
     public NT.Core.ProxyOptions? PeerProxy { get; set; }
     /// <summary>Route HTTP/HTTPS tracker announces and web seeds through this proxy. UDP trackers cannot be proxied and are skipped while it is set.</summary>
     public NT.Core.ProxyOptions? TrackerProxy { get; set; }
+    /// <summary>Maximum active downloading torrents (0 = unlimited).</summary>
+    public int MaxActiveDownloads { get; set; } = 3;
+    /// <summary>Maximum active seeding torrents (0 = unlimited).</summary>
+    public int MaxActiveSeeds { get; set; } = 3;
+    /// <summary>Optional local interface IP address to bind outgoing and incoming torrent traffic.</summary>
+    public string? BindInterfaceIp { get; set; }
+    /// <summary>Optional path to a CIDR or PeerGuardian .p2p/.txt peer IP blocklist.</summary>
+    public string? BlocklistPath { get; set; }
+    /// <summary>Engine disk cache size in MiB (0 = disabled).</summary>
+    public int DiskCacheMegabytes { get; set; } = 32;
+    /// <summary>Use MonoTorrent .!mt partial file suffix while downloading.</summary>
+    public bool UsePartialFiles { get; set; } = true;
 
     public TorrentServiceOptions Clone() => (TorrentServiceOptions)MemberwiseClone();
 
@@ -43,6 +55,12 @@ public sealed class TorrentServiceOptions
         if (MaxDownloadRate < 0) throw new ArgumentOutOfRangeException(nameof(MaxDownloadRate));
         if (MaxUploadRate < 0) throw new ArgumentOutOfRangeException(nameof(MaxUploadRate));
         if (MaxConnections is < 1 or > 10000) throw new ArgumentOutOfRangeException(nameof(MaxConnections), "Connections must be 1-10000.");
+        if (MaxConnections is < 1 or > 10000) throw new ArgumentOutOfRangeException(nameof(MaxConnections), "Connections must be 1-10000.");
+        if (MaxActiveDownloads is < 0 or > 100) throw new ArgumentOutOfRangeException(nameof(MaxActiveDownloads), "MaxActiveDownloads must be 0-100.");
+        if (MaxActiveSeeds is < 0 or > 100) throw new ArgumentOutOfRangeException(nameof(MaxActiveSeeds), "MaxActiveSeeds must be 0-100.");
+        if (DiskCacheMegabytes is < 0 or > 512) throw new ArgumentOutOfRangeException(nameof(DiskCacheMegabytes), "DiskCacheMegabytes must be 0-512.");
+        if (!string.IsNullOrWhiteSpace(BindInterfaceIp) && !IPAddress.TryParse(BindInterfaceIp.Trim(), out _))
+            throw new ArgumentException("BindInterfaceIp must be a valid IPv4 or IPv6 address.", nameof(BindInterfaceIp));
         PeerProxy?.Validate(); TrackerProxy?.Validate();
     }
 }
@@ -78,7 +96,25 @@ public sealed record TorrentJob(
     string State,
     string? Error,
     IReadOnlyList<TorrentFileJob> Files,
-    bool IsSequential = false);
+    bool IsSequential = false,
+    int QueuePosition = 0,
+    bool IsForceStarted = false,
+    int MaxDownloadRate = 0,
+    int MaxUploadRate = 0,
+    long UploadedTotal = 0,
+    long DownloadedTotal = 0,
+    double SeedRatioLimit = 0,
+    string Category = "",
+    IReadOnlyList<string>? Tags = null,
+    IReadOnlyList<int>? PieceCompletionBuckets = null,
+    IReadOnlyList<int>? PieceAvailabilityBuckets = null,
+    int PieceCount = 0,
+    long PieceLength = 0,
+    string Comment = "",
+    string CreatedBy = "",
+    bool IsPrivate = false,
+    IReadOnlyList<string>? WebSeeds = null,
+    DateTimeOffset? AddedUtc = null);
 
 public sealed record TorrentMetadataFile(string Path, long Length);
 
@@ -92,7 +128,17 @@ public sealed record TorrentTrackerInfo(
     string Warning,
     string Failure,
     TimeSpan UpdateInterval,
-    int Tier);
+    int Tier,
+    TimeSpan MinUpdateInterval = default,
+    TimeSpan TimeSinceLastAnnounce = default);
+
+/// <summary>Outcome of requesting a manual reannounce across a torrent's tracker tiers.</summary>
+public sealed record TorrentReannounceResult(
+    bool Success,
+    int EligibleTrackers,
+    TimeSpan? CooldownRemaining,
+    DateTimeOffset? LastAnnounced,
+    string? Message = null);
 
 public sealed record TorrentPeerInfo(
     string Endpoint,
@@ -101,6 +147,24 @@ public sealed record TorrentPeerInfo(
     long UploadSpeed,
     double Progress,
     bool IsSeeder,
-    bool IsEncrypted);
+    bool IsEncrypted,
+    string Direction = "",
+    bool IsChoked = false,
+    bool AmChoking = false,
+    bool IsInterested = false,
+    bool AmInterested = false,
+    long DownloadedBytes = 0,
+    long UploadedBytes = 0);
+
+public sealed record CreateTorrentOptions(
+    string SourcePath,
+    string OutputTorrentPath,
+    IReadOnlyList<string>? Trackers = null,
+    int PieceLengthBytes = 0,
+    bool IsPrivate = false,
+    string? Comment = null,
+    string? CreatedBy = "N&T",
+    IReadOnlyList<string>? WebSeeds = null,
+    bool CreateHybrid = false);
 
 public sealed class TorrentRejectedException(string message) : ArgumentException(message);

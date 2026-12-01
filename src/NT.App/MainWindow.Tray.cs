@@ -176,19 +176,31 @@ public partial class MainWindow
     private async void OnClipboardLinkDetected(string url, bool isMagnet)
     {
         if (_adding) return;
-        RestoreFromTray();
-        BringToFront();
-        if (isMagnet)
+        await ErrorHandler.GuardAsync("ClipboardLinkDetected", async () =>
         {
-            if (EnsureTorrents())
+            RestoreFromTray();
+            BringToFront();
+            if (isMagnet)
             {
-                await AddMagnetAsync(url);
+                if (EnsureTorrents())
+                {
+                    await AddMagnetAsync(url);
+                }
             }
-        }
-        else
-        {
-            await ShowAddAsync(url);
-        }
+            else
+            {
+                await ShowAddAsync(url);
+            }
+        }, msg => Notice.Text = msg);
+    }
+
+    private void OnClipboardMultipleLinksDetected(IReadOnlyList<string> urls)
+    {
+        if (urls.Count < 2) return;
+        _pendingClipboardBatch = string.Join(Environment.NewLine, urls);
+        string summary = $"{urls.Count} links captured — press Ctrl+G or click LinkGrabber.";
+        Notice.Text = summary;
+        ShowTrayNotification("Links ready for LinkGrabber", summary);
     }
 
     private void MinimizeToTray_Click(object sender, RoutedEventArgs e) => MinimizeToTray();

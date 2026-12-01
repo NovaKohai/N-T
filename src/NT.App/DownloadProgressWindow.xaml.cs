@@ -294,7 +294,11 @@ public partial class DownloadProgressWindow : Window
         OpenButton.IsEnabled = done && File.Exists(Row.FilePath);
         PauseButton.Content = Row.CanResume ? "Resume" : "Pause";
         PauseButton.IsEnabled = !Row.IsAssembling && (Row.CanPause || Row.CanResume);
-        RefreshUrlButton.Visibility = !done && (Row.Status is "Failed" or "Paused" || !string.IsNullOrWhiteSpace(Row.Error)) ? Visibility.Visible : Visibility.Collapsed;
+        bool showRecover = !done && (Row.Status is "Failed" or "Paused" || !string.IsNullOrWhiteSpace(Row.Error));
+        RefreshUrlButton.Visibility = showRecover ? Visibility.Visible : Visibility.Collapsed;
+        OpenBrowserButton.Visibility = showRecover && Uri.TryCreate(Row.Url, UriKind.Absolute, out var bUri) && bUri.Scheme is ("http" or "https")
+            ? Visibility.Visible
+            : Visibility.Collapsed;
         SpeedTab.IsEnabled = !done;
         if (done)
         {
@@ -324,8 +328,8 @@ public partial class DownloadProgressWindow : Window
         {
             if (i >= _connectionRows.Count)
                 _connectionRows.Add(targetRows[i]);
-            else if (_connectionRows[i] != targetRows[i])
-                _connectionRows[i] = targetRows[i];
+            else
+                _connectionRows[i].UpdateFrom(targetRows[i]);
         }
 
         DrawSegments();
@@ -410,6 +414,21 @@ public partial class DownloadProgressWindow : Window
         }
         catch (FormatException ex) { LimitMessage.Text = ex.Message; }
         catch (Exception) { LimitMessage.Text = "The limit could not be applied. Check the queue and try again."; }
+    }
+    private void OpenBrowser_Click(object sender, RoutedEventArgs e)
+    {
+        if (!Uri.TryCreate(Row.Url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")) return;
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+            Notice.Text = "Opened download link in your browser. Once signed in or verified there, the N&T extension will capture the authorized link.";
+            NoticeContainer.Visibility = Visibility.Visible;
+        }
+        catch (Exception)
+        {
+            Notice.Text = "Could not open your web browser automatically.";
+            NoticeContainer.Visibility = Visibility.Visible;
+        }
     }
     private void RefreshUrl_Click(object sender, RoutedEventArgs e)
     {

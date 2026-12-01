@@ -2,8 +2,8 @@
 /* 1.3.2: the browser's own file name and content type are forwarded to the app (optional fileName / mime fields). */
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { transfer, baseName, mimeOf } = require('../extension/bridge.js');
-const { makeBackground } = require('./extension-harness.cjs');
+const { transfer, baseName, mimeOf, extractCdFilename } = require('../extension/bridge.js');
+const { makeBackground, response, tick } = require('./extension-harness.cjs');
 const base = { id: 7, url: 'https://example.org/dl?id=5', finalUrl: 'https://example.org/dl?id=5', state: 'in_progress' };
 const api = (current = {}) => ({ cancel: async () => {}, search: async () => [{ ...base, state: 'interrupted', ...current }], removeFile: async () => {}, erase: async () => {}, download: async () => {} });
 const sentBy = async (item, apiObject, hint) => { let sent; await transfer(item, apiObject, async r => { sent = r; return { ok: true, id: 's' }; }, true, hint); return sent; };
@@ -52,4 +52,31 @@ test('context-menu path keeps sending only what it knows (no mime key); the app 
   const b = makeBackground({ settings: { captureEnabled: true } });
   await b.hooks.menu({ menuItemId: 'link', linkUrl: 'https://example.org/get?id=3', pageUrl: 'https://example.org/' }, { id: 1 });
   const req = b.nativeRequests.at(-1); assert.equal(req.fileName, ''); assert.equal('mime' in req, false); assert.equal(req.url, 'https://example.org/get?id=3');
+});
+test('extractCdFilename & webRequest Content-Disposition capture resolve real filename even before onDeterminingFilename fires', async () => {
+  assert.equal(extractCdFilename('attachment; filename="Model_v7.safetensors"'), 'Model_v7.safetensors');
+  assert.equal(extractCdFilename("attachment; filename=\"fallback.bin\"; filename*=UTF-8''%E6%97%A5%E6%9C%AC%20v2.safetensors"), '\u65e5\u672c v2.safetensors');
+  assert.equal(extractCdFilename('attachment; filename="../../evil.exe"'), 'evil.exe');
+
+  const b = makeBackground({ settings: { captureEnabled: true } });
+  const d = b.chrome.downloads; d.cancel = async () => {}; d.erase = async () => {}; d.removeFile = async () => {}; d.download = async () => {}; d.search = async () => [{ state: 'interrupted' }];
+  const dlUrl = 'https://civitai.red/api/download/models/3491567?fileId=3401206';
+  b.hooks.request({ requestId: 'req99', url: dlUrl, method: 'GET' });
+  b.hooks.headers({
+    requestId: 'req99',
+    url: dlUrl,
+    method: 'GET',
+    tabId: -1,
+    type: 'other',
+    statusCode: 200,
+    responseHeaders: [
+      { name: 'Content-Type', value: 'application/octet-stream' },
+      { name: 'Content-Disposition', value: 'attachment; filename="Model_v7_NVFP4.safetensors"' }
+    ]
+  });
+  await tick();
+  await b.hooks.download({ id: 99, url: dlUrl, finalUrl: dlUrl, state: 'in_progress', referrer: 'https://civitai.red/models/2762538' });
+  const req = b.nativeRequests.find(r => r.url === dlUrl);
+  assert.equal(req.fileName, 'Model_v7_NVFP4.safetensors');
+  assert.equal(req.mime, 'application/octet-stream');
 });

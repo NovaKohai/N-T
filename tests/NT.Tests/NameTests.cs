@@ -130,6 +130,18 @@ internal static class NameTests
         await Expect("/n/head405", "from-get.pdf", "HEAD refused (405), the engine still reads Content-Disposition from GET");
         await Expect("/n/cd-plain?again=1", "report final (1).pdf", "collision-safe");
         await Expect("/n/cd-plain?typed=1", "mine.dat", "explicit user name is kept", typed: "mine.dat");
+
+        // AutoName=true with a provisional numeric name (e.g. captured from /models/3491567) must yield to server Content-Disposition when started.
+        var autoJob = await m.AddAsync(new DownloadRequest(server.BaseUrl + "/n/cd-plain?id=3491567", "3491567", AutoName: true));
+        var autoDeadline = DateTime.UtcNow.AddSeconds(15);
+        DownloadJob? settledAuto = null;
+        while (DateTime.UtcNow < autoDeadline)
+        {
+            settledAuto = m.Jobs.Single(j => j.Id == autoJob.Id);
+            if (settledAuto.Status is "Completed" or "Failed") break;
+            await Task.Delay(40);
+        }
+        Check(settledAuto is { Status: "Completed", FileName: "report final (2).pdf" }, $"AutoName=true settled provisional numeric name via Content-Disposition (got '{settledAuto?.FileName}', status={settledAuto?.Status})");
     }
 
     public static async Task Probe((string Download, string State) paths)
@@ -147,5 +159,94 @@ internal static class NameTests
         var sized = await P("/n/nozip");
         Check(sized.ContentType == "application/zip" && sized.Length is > 0, "probe reports type and size");
         Check(await m.ProbeNameAsync(new DownloadRequest("http://127.0.0.1:1/never")) is null, "unreachable host yields null quickly");
+
+        // Generic filename resolution hardening (works for ANY site):
+        // - numeric IDs like 3491567 are treated as random IDs (not human file names)
+        // - extensions up to 16 chars (.safetensors) are recognized as useful extensions
+        // - preceding filename segments (/AppSetup.exe/download) & Azure rscd query params work across hosts
+        Is(FileNameResolver.Resolve(new Uri("https://sourceforge.net/projects/x/files/MyApp-2.1.exe/download"), null, null, null).Name, "MyApp-2.1.exe", "preceding segment filename before /download");
+        Is(FileNameResolver.Resolve(new Uri("https://example.org/files/model.safetensors/3491567"), null, null, null).Name, "model.safetensors", "preceding .safetensors before numeric ID");
+        Is(FileNameResolver.Resolve(new Uri("https://blob.core.windows.net/c/item?rscd=attachment%3B%20filename%3D%22model_v7.safetensors%22"), null, null, null).Name, "model_v7.safetensors", "Azure rscd disposition + .safetensors extension");
+        Is(FileNameResolver.Resolve(new Uri("https://any-site.example/api/download/models/3491567?fileId=3401206"), null, null, null).Name, "any-site.example-download.bin", "bare numeric ID without extension is not kept as raw digits");
+        Is(FileNameResolver.Resolve(new Uri("https://any-site.example/api/download/models/3491567"), null, null, new NameProbeResult("https://any-site.example/api/download/models/3491567", null, "application/octet-stream", null, Array.Empty<byte>(), 403, SuggestedName: "Awesome Model Pack")).Name, "Awesome Model Pack", "SuggestedName beats raw numeric ID fallback");
+        Check(FileNameResolver.HasUsefulExtension("FinePorn_V7_NVFP4.safetensors"), ".safetensors (12 chars) recognized as useful extension");
+
+        // Range-hostile endpoint (HEAD 405 + Range 416 -> plain non-ranged GET returns real Content-Disposition)
+        using var rangeRejectSrv = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        rangeRejectSrv.Start();
+        int rPort = ((System.Net.IPEndPoint)rangeRejectSrv.LocalEndpoint).Port;
+        var srvTask = Task.Run(async () =>
+        {
+            for (int k = 0; k < 3; k++)
+            {
+                using var c = await rangeRejectSrv.AcceptTcpClientAsync();
+                using var s = c.GetStream();
+                var buf = new byte[4096];
+                int n = await s.ReadAsync(buf);
+                string reqText = System.Text.Encoding.ASCII.GetString(buf, 0, n);
+                byte[] respBytes;
+                if (reqText.StartsWith("HEAD "))
+                    respBytes = System.Text.Encoding.ASCII.GetBytes("HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                else if (reqText.Contains("Range:", StringComparison.OrdinalIgnoreCase))
+                    respBytes = System.Text.Encoding.ASCII.GetBytes("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                else
+                    respBytes = System.Text.Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Disposition: attachment; filename=\"PlainGet_Result.safetensors\"\r\nContent-Type: application/octet-stream\r\nContent-Length: 4\r\nConnection: close\r\n\r\nTEST");
+                await s.WriteAsync(respBytes);
+            }
+        });
+        var plainGetProbe = await m.ProbeNameAsync(new DownloadRequest($"http://127.0.0.1:{rPort}/api/download/3491567"));
+        await srvTask;
+        Check(plainGetProbe is not null && FileNameResolver.Resolve(new Uri($"http://127.0.0.1:{rPort}/api/download/3491567"), null, null, plainGetProbe).Name == "PlainGet_Result.safetensors", "ProbeNameAsync falls back to un-ranged GET when Range returns 416");
+
+        // Auth-gate redirect (/login?reason=download-auth), Cloudflare 403 Cf-Mitigated, and Origin-free non-HLS Referer headers
+        using var authSrv = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        authSrv.Start();
+        int aPort = ((System.Net.IPEndPoint)authSrv.LocalEndpoint).Port;
+        bool sawOriginOnFileGet = false;
+        using var authCts = new CancellationTokenSource();
+        var authSrvTask = Task.Run(async () =>
+        {
+            while (!authCts.IsCancellationRequested)
+            {
+                System.Net.Sockets.TcpClient c;
+                try { c = await authSrv.AcceptTcpClientAsync(authCts.Token); }
+                catch { break; }
+                using var _c = c;
+                using var s = c.GetStream();
+                var buf = new byte[4096];
+                int n = await s.ReadAsync(buf);
+                if (n <= 0) continue;
+                string reqText = System.Text.Encoding.ASCII.GetString(buf, 0, n);
+                if (reqText.Contains("\nOrigin:", StringComparison.OrdinalIgnoreCase)) sawOriginOnFileGet = true;
+                byte[] respBytes;
+                if (reqText.Contains(" /api/download/auth ", StringComparison.Ordinal))
+                    respBytes = System.Text.Encoding.ASCII.GetBytes("HTTP/1.1 307 Temporary Redirect\r\nLocation: /login?returnUrl=%2Fmodels%2F1&reason=download-auth\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                else if (reqText.Contains(" /cf-challenge ", StringComparison.Ordinal))
+                    respBytes = System.Text.Encoding.ASCII.GetBytes("HTTP/1.1 403 Forbidden\r\nCf-Mitigated: challenge\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                else
+                    respBytes = System.Text.Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Disposition: attachment; filename=\"signed.safetensors\"\r\nContent-Length: 4\r\nConnection: close\r\n\r\nDATA");
+                await s.WriteAsync(respBytes);
+            }
+        });
+        var authJob = await m.AddAsync(new DownloadRequest($"http://127.0.0.1:{aPort}/api/download/auth", Referer: "https://example.org/"));
+        var authWait = DateTime.UtcNow.AddSeconds(10);
+        while (DateTime.UtcNow < authWait && m.Jobs.Single(j => j.Id == authJob.Id).Status is "Queued" or "Downloading") await Task.Delay(30);
+        var authFinal = m.Jobs.Single(j => j.Id == authJob.Id);
+        Check(authFinal.Status == "Failed" && authFinal.Error?.Contains("Sign-in required") == true, $"Login redirect reported clearly without 403 confusion (got {authFinal.Status}: {authFinal.Error})");
+
+        var cfJob = await m.AddAsync(new DownloadRequest($"http://127.0.0.1:{aPort}/cf-challenge", Referer: "https://example.org/"));
+        var cfWait = DateTime.UtcNow.AddSeconds(10);
+        while (DateTime.UtcNow < cfWait && m.Jobs.Single(j => j.Id == cfJob.Id).Status is "Queued" or "Downloading") await Task.Delay(30);
+        var cfFinal = m.Jobs.Single(j => j.Id == cfJob.Id);
+        Check(cfFinal.Status == "Failed" && cfFinal.Error?.Contains("Cloudflare security check") == true, $"Cloudflare challenge reported clearly (got {cfFinal.Status}: {cfFinal.Error})");
+
+        var signedJob = await m.AddAsync(new DownloadRequest($"http://127.0.0.1:{aPort}/signed", Referer: "https://example.org/"));
+        var sWait = DateTime.UtcNow.AddSeconds(10);
+        while (DateTime.UtcNow < sWait && m.Jobs.Single(j => j.Id == signedJob.Id).Status is "Queued" or "Downloading") await Task.Delay(30);
+        Check(m.Jobs.Single(j => j.Id == signedJob.Id) is { Status: "Completed", FileName: "signed.safetensors" }, "Signed URL completed with Content-Disposition name");
+        authCts.Cancel();
+        authSrv.Stop();
+        await Task.WhenAny(authSrvTask, Task.Delay(500));
+        Check(!sawOriginOnFileGet, "Non-HLS file GET transfers do not send unsolicited Origin header");
     }
 }

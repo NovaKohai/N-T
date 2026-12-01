@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -111,7 +111,9 @@ internal static class UiTests
             var progressWin = new DownloadProgressWindow(manager, job.Id) { Owner = window, ShowInTaskbar = false };
             progressWin.Show(); Pump();
             var refreshBtn = (Button)progressWin.FindName("RefreshUrlButton");
+            var openBrowserBtn = (Button)progressWin.FindName("OpenBrowserButton");
             Check(refreshBtn != null && refreshBtn.Visibility == Visibility.Visible, "Download progress window exposes Refresh address for paused job");
+            Check(openBrowserBtn != null && openBrowserBtn.Visibility == Visibility.Visible, "Download progress window exposes Open in browser recovery button");
             progressWin.Close();
             var preferences = new SettingsWindow(settings) { Owner = window };
             preferences.Show(); Pump();
@@ -131,6 +133,7 @@ internal static class UiTests
             TorrentDetailsTests(Pump);
             Phase2Tests(Pump);
             SidebarTests();
+            ProUiTests(Pump);
             Console.WriteLine("ALL WPF UI TESTS PASSED");
             return 0;
         }
@@ -188,6 +191,200 @@ internal static class UiTests
         finally { win.Close(); }
     }
 
+    private static void ProUiTests(Action pump)
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "ndm-proui-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+        try
+        {
+            using var lgManager = new DownloadManager(Path.Combine(temp, "lg-files"), Path.Combine(temp, "lg-state"));
+            var lgSettings = new AppSettings { DownloadDirectory = Path.Combine(temp, "lg-files") };
+            var lgWin = new LinkGrabberWindow(lgManager, null, lgSettings)
+            {
+                ShowInTaskbar = false,
+                WindowStyle = WindowStyle.None,
+                Left = -10000,
+                Top = -10000
+            };
+            try
+            {
+                lgWin.Show();
+                pump();
+                var probeTask = lgWin.RunAnalysisAsync(
+                    "https://gofile.io/d/demo123\nhttps://example.org/pack.part1.rar\nhttps://example.org/dead.bin",
+                    (url, _) =>
+                    {
+                        if (url.Contains("gofile", StringComparison.OrdinalIgnoreCase))
+                            return Task.FromResult(new HostProbeResult(url, LinkStatus.Online, url, "pack.part2.rar", 1024, "GoFile"));
+                        if (url.Contains("dead", StringComparison.OrdinalIgnoreCase))
+                            return Task.FromResult(new HostProbeResult(url, LinkStatus.Offline, Error: "File removed"));
+                        return Task.FromResult(new HostProbeResult(url, LinkStatus.Online, url, "pack.part1.rar", 2048, "Direct"));
+                    });
+                while (!probeTask.IsCompleted) pump();
+                probeTask.GetAwaiter().GetResult();
+                pump();
+                Check(lgWin.Rows.Count == 3, "LinkGrabberWindow lists all 3 probed entries");
+                Check(lgWin.Rows.Count(r => r.Model.Status == LinkStatus.Online) == 2 && lgWin.Rows.Count(r => r.Model.Status == LinkStatus.Offline) == 1, "LinkGrabberWindow shows Online and Offline statuses");
+                ((Button)lgWin.FindName("ClearOfflineButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                pump();
+                Check(lgWin.Rows.Count == 2 && lgWin.Rows.All(r => r.Selected && r.Model.Status == LinkStatus.Online), "LinkGrabberWindow Clear Offline keeps selected online entries");
+                Check(lgWin.FindName("FilterBox") is TextBox && lgWin.FindName("TypeFilterCombo") is ComboBox && lgWin.FindName("StatusFilterCombo") is ComboBox && lgWin.FindName("HostFilterCombo") is ComboBox && lgWin.FindName("DeepScanButton") is Button && lgWin.FindName("SubfolderByPackageCheck") is CheckBox, "LinkGrabberWindow exposes JD2-style quick filters, Deep Scan, and package subfolder options");
+                var filterBox = (TextBox)lgWin.FindName("FilterBox");
+                filterBox.Text = "part2"; pump();
+                Check(((ListView)lgWin.FindName("EntryList")).Items.Count == 1, "LinkGrabberWindow quick filter narrows visible items cleanly");
+                filterBox.Text = ""; pump();
+                ((Button)lgWin.FindName("AddPausedButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var deadline = DateTime.UtcNow.AddSeconds(10);
+                while (lgWin.IsVisible && DateTime.UtcNow < deadline) pump();
+                Check(lgWin.AddedCount == 2 && lgManager.Jobs.Count == 2, "LinkGrabberWindow queued 2 paused downloads into DownloadManager");
+            }
+            finally { if (lgWin.IsVisible) lgWin.Close(); }
+
+            using var lgManager27 = new DownloadManager(Path.Combine(temp, "lg27-files"), Path.Combine(temp, "lg27-state"));
+            var lgWin27 = new LinkGrabberWindow(lgManager27, null, lgSettings)
+            {
+                ShowInTaskbar = false,
+                WindowStyle = WindowStyle.None,
+                Width = 1600,
+                Left = -10000,
+                Top = -10000
+            };
+            try
+            {
+                lgWin27.Show();
+                pump();
+                var urls27 = string.Join("\n", Enumerable.Range(1, 27).Select(i => $"https://fuckingfast.co/id{i:D4}#Clive_Barkers_Hellraiser_Revival_--_fitgirl-repacks.site_--_.part{i:D2}.rar"));
+                var probe27 = lgWin27.RunAnalysisAsync(urls27, (url, _) =>
+                {
+                    int idx = url.IndexOf('#');
+                    string fname = idx > 0 ? url[(idx + 1)..] : "file.rar";
+                    var st = url.Contains("id0001") ? LinkStatus.NeedsVerification : LinkStatus.Unknown;
+                    return Task.FromResult(new HostProbeResult(url, st, FileName: fname, ProviderName: "fuckingfast.co", Error: "Availability unchecked behind host protection."));
+                });
+                while (!probe27.IsCompleted) pump();
+                probe27.GetAwaiter().GetResult();
+                pump();
+                Check(lgWin27.Rows.Count == 27 && lgWin27.Rows.All(r => r.Selected && r.StatusText == "Unchecked" && r.StatusGlyph == "?"), "LinkGrabber treats 27 hoster links as checked JD2-style Unchecked without Verify in Browser");
+                Check(lgWin27.FindName("OpenBrowserButton") is null, "Legacy Open Verification in Browser button removed");
+                var statusBanner = (TextBlock)lgWin27.FindName("StatusBanner");
+                Check(statusBanner.Text.Contains("27 unchecked") && !statusBanner.Text.Contains("verify/debrid"), "StatusBanner shows clean unchecked count without verify/debrid text");
+                var pkgCol = (GridViewColumn)lgWin27.FindName("PackageCol");
+                var fileCol = (GridViewColumn)lgWin27.FindName("FileNameCol");
+                Check(pkgCol.Width >= 250 && fileCol.Width >= 450, $"LinkGrabber columns expand cleanly on wide window (file={fileCol.Width}, pkg={pkgCol.Width})");
+                ((Button)lgWin27.FindName("AddPausedButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var deadline27 = DateTime.UtcNow.AddSeconds(10);
+                while (lgWin27.IsVisible && DateTime.UtcNow < deadline27) pump();
+                Check(lgWin27.AddedCount == 27 && lgManager27.Jobs.Count == 27, "LinkGrabberWindow queued all 27 Unchecked hoster links cleanly with zero blocking errors");
+            }
+            finally { if (lgWin27.IsVisible) lgWin27.Close(); }
+
+            var srcFile = Path.Combine(temp, "sample-seed.bin");
+            File.WriteAllBytes(srcFile, new byte[4096]);
+            var outTorrent = Path.Combine(temp, "sample-seed.torrent");
+            var createWin = new TorrentCreateWindow((_, _, _) => Task.CompletedTask)
+            {
+                ShowInTaskbar = false,
+                WindowStyle = WindowStyle.None,
+                Left = -10000,
+                Top = -10000
+            };
+            try
+            {
+                createWin.Show();
+                pump();
+                ((Button)createWin.FindName("CreateButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                pump();
+                Check(!string.IsNullOrEmpty(((TextBlock)createWin.FindName("ErrorText")).Text), "TorrentCreateWindow validates missing source path");
+                ((TextBox)createWin.FindName("SourceBox")).Text = srcFile;
+                ((TextBox)createWin.FindName("OutputBox")).Text = outTorrent;
+                ((TextBox)createWin.FindName("TrackersBox")).Text = "https://tracker.example.org/announce";
+                ((Button)createWin.FindName("CreateButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var cDeadline = DateTime.UtcNow.AddSeconds(10);
+                while (createWin.IsVisible && DateTime.UtcNow < cDeadline) pump();
+                Check(createWin.CreatedTorrentPath == outTorrent, "TorrentCreateWindow completed creation callback");
+            }
+            finally { if (createWin.IsVisible) createWin.Close(); }
+
+            var rssSvc = new NT.Torrent.TorrentRssService(Path.Combine(temp, "rss-ui.json"));
+            var rssWin = new TorrentRssWindow(rssSvc)
+            {
+                ShowInTaskbar = false,
+                WindowStyle = WindowStyle.None,
+                Left = -10000,
+                Top = -10000
+            };
+            try
+            {
+                rssWin.Show();
+                pump();
+                ((TextBox)rssWin.FindName("FeedNameBox")).Text = "Bad";
+                ((TextBox)rssWin.FindName("FeedUrlBox")).Text = "ftp://invalid.example.org/rss.xml";
+                ((Button)rssWin.FindName("AddFeedButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                pump();
+                Check(((ListView)rssWin.FindName("FeedList")).Items.Count == 0 && !string.IsNullOrWhiteSpace(((TextBlock)rssWin.FindName("StatusText")).Text), "TorrentRssWindow rejects non-HTTP(S) feed URLs");
+                ((TextBox)rssWin.FindName("FeedNameBox")).Text = "Distro Releases";
+                ((TextBox)rssWin.FindName("FeedUrlBox")).Text = "https://releases.example.org/rss.xml";
+                ((Button)rssWin.FindName("AddFeedButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                pump();
+                Check(((ListView)rssWin.FindName("FeedList")).Items.Count == 1, "TorrentRssWindow adds valid RSS feed");
+                ((TextBox)rssWin.FindName("RuleNameBox")).Text = "Ubuntu";
+                ((TextBox)rssWin.FindName("IncludeRegexBox")).Text = @"Ubuntu.*24\.04";
+                ((Button)rssWin.FindName("AddRuleButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                pump();
+                Check(((ListView)rssWin.FindName("RuleList")).Items.Count == 1, "TorrentRssWindow saves NonBacktracking RSS rule");
+            }
+            finally { if (rssWin.IsVisible) rssWin.Close(); }
+
+            // ErrorHandler privacy sanitization, guard, rotating log, screenshot capture, and FeedbackService + FeedbackWindow
+            string profilePath = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            string dirty = $"Error at {profilePath}\\secret.txt loading https://bob:hunter2@host.example/dl?token=secret123&part=1";
+            string sanitized = ErrorHandler.SanitizeText(dirty);
+            Check(!sanitized.Contains("hunter2") && !sanitized.Contains("secret123") && sanitized.Contains("<USER>") && sanitized.Contains("***:***@"), "ErrorHandler.SanitizeText strips user profile path, credentials, and secret tokens");
+
+            string testLog = Path.Combine(temp, "nt-errors.log");
+            ErrorHandler.ClearRecentForTesting();
+            ErrorHandler.RecordToPath(testLog, "UiTest", new InvalidOperationException("simulated failure with ?key=abc999"));
+            Check(File.Exists(testLog) && File.ReadAllText(testLog).Contains("InvalidOperationException") && !File.ReadAllText(testLog).Contains("abc999"), "ErrorHandler.RecordToPath writes sanitized exception log");
+
+            string? guardedNotice = null;
+            ErrorHandler.GuardAsync("TestGuard", () => Task.FromException(new TimeoutException("test timeout")), msg => guardedNotice = msg).GetAwaiter().GetResult();
+            Check(guardedNotice is not null && guardedNotice.Contains("timed out", StringComparison.OrdinalIgnoreCase), "ErrorHandler.GuardAsync catches async failures and supplies friendly notice");
+
+            var waUri = FeedbackService.BuildWhatsAppFallbackUri("Bug / Error", "LinkGrabber issue", "Stack line 1");
+            Check(waUri.AbsoluteUri.StartsWith("https://wa.me/201020516561?text=", StringComparison.OrdinalIgnoreCase), "FeedbackService targets WhatsApp 201020516561");
+
+            var png1x1 = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
+            var okResp = FeedbackService.SubmitDirectAsync("Bug / Error", "Crash report", "Diag info", png1x1,
+                handler: new FeedbackStubHandler(System.Net.HttpStatusCode.OK, "{\"ok\":true,\"delivered\":true}")).GetAwaiter().GetResult();
+            Check(okResp.DeliveredDirectly, "FeedbackService succeeds on Worker 200 ok JSON");
+
+            var fb503 = FeedbackService.SubmitDirectAsync("Bug / Error", "Crash report", "Diag info", png1x1,
+                handler: new FeedbackStubHandler(System.Net.HttpStatusCode.ServiceUnavailable, "{\"ok\":false,\"configured\":false,\"error\":\"feedback_not_configured\"}")).GetAwaiter().GetResult();
+            Check(!fb503.DeliveredDirectly && fb503.FallbackRecommended && fb503.ErrorCode == "feedback_not_configured", "FeedbackService falls back gracefully on 503 unconfigured Worker");
+
+            var fbWin = new FeedbackWindow(new AppSettings { DownloadDirectory = temp }, new InvalidOperationException("sample ui error"), png1x1)
+            {
+                ShowInTaskbar = false,
+                WindowStyle = WindowStyle.None,
+                Left = -10000,
+                Top = -10000
+            };
+            try
+            {
+                fbWin.Show();
+                pump();
+                byte[]? shot = ErrorHandler.CaptureWindowPng(fbWin);
+                Check(shot is { Length: > 200 } && shot[0] == 0x89 && shot[1] == 0x50, "ErrorHandler.CaptureWindowPng captures valid PNG bytes");
+                Check(fbWin.FindName("ScreenshotPreview") is Image img && img.Visibility == Visibility.Visible && fbWin.FindName("SendButton") is Button && fbWin.FindName("OpenWhatsAppButton") is Button, "FeedbackWindow displays screenshot preview and WhatsApp send actions");
+            }
+            finally { if (fbWin.IsVisible) fbWin.Close(); }
+        }
+        finally
+        {
+            try { Directory.Delete(temp, true); } catch { }
+        }
+    }
+
     private static void TorrentDetailsTests(Action pump)
     {
         var temp = Path.Combine(Path.GetTempPath(), "ndm-details-test-" + Guid.NewGuid().ToString("N"));
@@ -215,6 +412,23 @@ internal static class UiTests
             Check(peersList != null, "Torrent details window has PeerList");
             var addTrackerBtn = (Button)win.FindName("AddTrackerButton");
             Check(addTrackerBtn != null, "Torrent details window has AddTrackerButton");
+            var copyMagBtn = (Button)win.FindName("CopyMagnetButton");
+            Check(copyMagBtn != null, "Torrent details window has CopyMagnetButton");
+            var hashTxt = (TextBlock)win.FindName("HashText");
+            Check(hashTxt != null, "Torrent details window has HashText");
+            Check(win.FindName("MetaSummaryText") is TextBlock, "Torrent details window has MetaSummaryText");
+            Check(win.FindName("RecheckButton") is Button, "Torrent details window has RecheckButton");
+            Check(win.FindName("MoveStorageButton") is Button, "Torrent details window has MoveStorageButton");
+            Check(win.FindName("RemoveTrackerButton") is Button, "Torrent details window has RemoveTrackerButton");
+            var pieceMap = win.FindName("PieceMap") as PieceMapControl;
+            Check(pieceMap != null, "Torrent details window has PieceMapControl");
+            if (pieceMap is not null)
+            {
+                pieceMap.CompletionBuckets = new[] { 0, 50, 100 };
+                pieceMap.AvailabilityBuckets = new[] { 3, 2, 1 };
+                win.UpdateLayout();
+                Check(pieceMap.ActualHeight >= 20, "PieceMapControl renders with positive height");
+            }
             win.Close();
         }
         finally
@@ -231,7 +445,6 @@ internal static class UiTests
         Check(MainWindow.FilterMatches("Downloading", R("Connecting", false)) && !MainWindow.FilterMatches("Downloading", R("Downloading", true)), "Sidebar: Downloading excludes torrents");
         Check(MainWindow.FilterMatches("T:All", R("Paused", true)) && MainWindow.FilterMatches("T:All", R("Failed", true)) && !MainWindow.FilterMatches("T:All", R("Paused", false)), "Sidebar: All torrents shows only torrents of any status");
         Check(MainWindow.FilterMatches("T:Downloading", R("Downloading", true)) && MainWindow.FilterMatches("T:Seeding", R("Seeding", true)) && MainWindow.FilterMatches("T:Completed", R("Completed", true)) && !MainWindow.FilterMatches("T:Seeding", R("Downloading", true)), "Sidebar: torrent sub-filters");
-        var nav = (ListBox?)null;
         var settings = new AppSettings();
         Check(settings.EnableCategoryFolders && settings.SettingsSchema == AppSettings.CurrentSchema, "Category folders default on for new settings");
         string dir = Path.Combine(Path.GetTempPath(), "ndm-schema-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(dir);
@@ -244,6 +457,21 @@ internal static class UiTests
             Check(!AppSettings.Load(dir).EnableCategoryFolders, "Explicit opt-out after migration is respected");
         }
         finally { Directory.Delete(dir, true); }
+
+        // Schema 5: ExtensionGuideShown starts false for new installs; resets to false on upgrade from schema < 5
+        Check(!new AppSettings().ExtensionGuideShown, "ExtensionGuideShown defaults to false for a fresh settings object");
+        string schemaDir = Path.Combine(Path.GetTempPath(), "ndm-schema5-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(schemaDir);
+        try
+        {
+            // Simulate an existing user on schema 4 (no ExtensionGuideShown field)
+            File.WriteAllText(Path.Combine(schemaDir, "settings.json"), "{\"SettingsSchema\": 4}");
+            var schema4 = AppSettings.Load(schemaDir);
+            Check(!schema4.ExtensionGuideShown && schema4.SettingsSchema == AppSettings.CurrentSchema, "Schema 4 -> 5 migration resets ExtensionGuideShown to false");
+            // After explicitly setting it, it must round-trip
+            schema4.ExtensionGuideShown = true; schema4.Save(schemaDir);
+            Check(AppSettings.Load(schemaDir).ExtensionGuideShown, "ExtensionGuideShown=true round-trips through save/load");
+        }
+        finally { Directory.Delete(schemaDir, true); }
     }
 
     private static void Phase2Tests(Action pump)
@@ -261,8 +489,25 @@ internal static class UiTests
             widget.UpdateTelemetry(1024 * 1024 * 5, 2);
             Check(widget.CurrentSpeedText.Contains("5 MB/s"), "Mini widget displays formatted speed: " + widget.CurrentSpeedText);
             Check(widget.CurrentActiveCountText == "2 active", "Mini widget displays active count: " + widget.CurrentActiveCountText);
+            widget.AnimateClose(); pump();
+            Check(!Application.Current.Windows.OfType<MiniWidgetWindow>().Any(w => ReferenceEquals(w, widget) && w.IsLoaded), "Mini widget AnimateClose disposes/unloads window cleanly");
         }
-        finally { widget.Close(); }
+        finally { if (widget.IsLoaded) widget.Close(); }
+
+        var indBar = new ProgressBar { IsIndeterminate = true, Width = 200 };
+        var hostWin = new Window { Content = indBar, Width = 240, Height = 60, ShowInTaskbar = false, WindowStyle = WindowStyle.None, Left = -10000, Top = -10000 };
+        try
+        {
+            hostWin.Show();
+            hostWin.UpdateLayout();
+            var indTrack = indBar.Template?.FindName("IndeterminateBar", indBar) as UIElement;
+            Check(indBar.Template is not null && indTrack is not null && indTrack.Visibility == Visibility.Visible, "ProgressBar template defines IsIndeterminate trigger");
+        }
+        finally { hostWin.Close(); }
+
+        var cw = new CountdownWindow(CompletionActionKind.Sleep, 5) { ShowInTaskbar = false };
+        Check(cw.Background is not null, "CountdownWindow inherits themed Window style");
+        cw.Close();
 
         string dummyFile = Path.Combine(Path.GetTempPath(), "test-toast-" + Guid.NewGuid().ToString("N") + ".zip");
         File.WriteAllBytes(dummyFile, new byte[16]);
@@ -290,5 +535,174 @@ internal static class UiTests
         Check(!InSchedule(8, 9, 17) && !InSchedule(17, 9, 17) && !InSchedule(23, 9, 17), "Schedule: outside same-day window");
         Check(InSchedule(22, 22, 6) && InSchedule(23, 22, 6) && InSchedule(0, 22, 6) && InSchedule(5, 22, 6), "Schedule: inside overnight window");
         Check(!InSchedule(6, 22, 6) && !InSchedule(12, 22, 6) && !InSchedule(21, 22, 6), "Schedule: outside overnight window");
+
+        // MP3 capture & add-download quality sync tests
+        var dlRoot = Path.Combine(Path.GetTempPath(), "ndm-mp3ui-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dlRoot);
+        try
+        {
+            var settings = new AppSettings { DownloadDirectory = dlRoot, EnableCategoryFolders = true };
+            var captureDlg = new DownloadOptionsDialog(
+                "https://www.youtube.com/watch?v=abc123#quality=mp3",
+                "Sample Track.mp4",
+                "https://www.youtube.com/",
+                null,
+                dlRoot,
+                "video/mp4",
+                _ => Task.FromResult<NameProbeResult?>(new NameProbeResult("https://www.youtube.com/watch?v=abc123", null, "text/html; charset=utf-8", 4096, Array.Empty<byte>(), 200)),
+                fn => CategoryHelper.GetDownloadPath(fn, settings));
+            try
+            {
+                captureDlg.ShowInTaskbar = false;
+                captureDlg.WindowStyle = WindowStyle.None;
+                captureDlg.Left = -10000;
+                captureDlg.Top = -10000;
+                captureDlg.Show();
+                pump();
+                captureDlg.ProbeTask.GetAwaiter().GetResult();
+                pump();
+                Check(captureDlg.FileNameText == "Sample Track.mp3", "Capture dialog keeps .mp3 extension on #quality=mp3 even after HTML probe: " + captureDlg.FileNameText);
+                Check(captureDlg.Category == "Music", "Capture dialog routes MP3 capture to Music category: " + captureDlg.Category);
+                var qCombo = (ComboBox)captureDlg.FindName("QualityCombo");
+                Check((qCombo.SelectedItem as ComboBoxItem)?.Tag as string == "mp3", "Capture dialog pre-selects MP3 quality");
+                qCombo.SelectedIndex = 2; // 720p
+                pump();
+                Check(captureDlg.FileNameText == "Sample Track.mp4" && captureDlg.Category == "Video", "Switching Capture dialog quality back to video updates extension & category");
+            }
+            finally { captureDlg.Close(); }
+
+            var addWin = new AddDownloadWindow(
+                "https://www.youtube.com/watch?v=abc123#quality=mp3",
+                null,
+                null,
+                dlRoot,
+                fn => CategoryHelper.GetDownloadPath(fn, settings))
+            {
+                ShowInTaskbar = false,
+                WindowStyle = WindowStyle.None,
+                Left = -10000,
+                Top = -10000
+            };
+            try
+            {
+                addWin.Show();
+                pump();
+                var nameBox = (TextBox)addWin.FindName("NameInput");
+                var pathBox = (TextBox)addWin.FindName("PathInput");
+                var addQ = (ComboBox)addWin.FindName("QualityCombo");
+                Check((addQ.SelectedItem as ComboBoxItem)?.Tag as string == "mp3", "AddDownloadWindow pre-selects MP3 quality from #quality=mp3");
+                Check(nameBox.Text == "audio.mp3" && pathBox.Text.EndsWith("Music", StringComparison.OrdinalIgnoreCase), "AddDownloadWindow resolves audio.mp3 and Music folder");
+            }
+            finally { addWin.Close(); }
+
+            var probeAddWin = new AddDownloadWindow(
+                "https://any-site.example/api/download/models/3491567?fileId=3401206",
+                null,
+                null,
+                dlRoot,
+                fn => CategoryHelper.GetDownloadPath(fn, settings),
+                (url, _) => Task.FromResult<NameProbeResult?>(new NameProbeResult(url, "attachment; filename=\"Verified_Model.safetensors\"", "application/octet-stream", 4096, Array.Empty<byte>(), 200)))
+            {
+                ShowInTaskbar = false,
+                WindowStyle = WindowStyle.None,
+                Left = -10000,
+                Top = -10000
+            };
+            try
+            {
+                probeAddWin.Show();
+                var probeWait = DateTime.UtcNow.AddSeconds(3);
+                var pNameBox = (TextBox)probeAddWin.FindName("NameInput");
+                while (pNameBox.Text != "Verified_Model.safetensors" && DateTime.UtcNow < probeWait) pump();
+                Check(pNameBox.Text == "Verified_Model.safetensors", "AddDownloadWindow resolves accurate filename instead of bare numeric URL ID");
+            }
+            finally { probeAddWin.Close(); }
+
+            var qRoot = Path.Combine(dlRoot, "queue-ui");
+            using var qMgr = new DownloadManager(Path.Combine(qRoot, "files"), Path.Combine(qRoot, "state"));
+            var qSettings = new AppSettings { DownloadDirectory = Path.Combine(qRoot, "files") };
+            var qMain = new MainWindow(qMgr, qSettings, () => { }, enableTray: false) { ShowInTaskbar = false, WindowStyle = WindowStyle.None, Left = -10000, Top = -10000 };
+            try
+            {
+                qMain.Show();
+                pump();
+                var nav = (ListBox)qMain.FindName("Navigation");
+                Check(nav.Items.OfType<ListBoxItem>().Any(i => Equals(i.Tag, "Q:" + DownloadManager.MainQueueId)), "Sidebar exposes separate QUEUES list with Main download queue");
+                Check(qMain.FindName("QueuesButton") is Button qb && qb.IsEnabled && qMain.FindName("SchedulerMenu") is MenuItem sm && sm.IsEnabled, "Queues toolbar button and Tasks -> Queues & Scheduler menu item are always enabled");
+
+                var qAdd = new AddDownloadWindow("http://127.0.0.1:1/queued-a.bin", availableQueues: qMgr.Queues, defaultQueueId: DownloadManager.MainQueueId)
+                {
+                    ShowInTaskbar = false, WindowStyle = WindowStyle.None, Left = -10000, Top = -10000
+                };
+                try
+                {
+                    qAdd.Show();
+                    pump();
+                    Check((qAdd.FindName("QueueCombo") as ComboBox)?.SelectedIndex == 0 && qAdd.SelectedQueueId == DownloadManager.MainQueueId, "AddDownloadWindow defaults target queue to Main download queue");
+                    var laterBtn = (Button)qAdd.FindName("DownloadLaterButton");
+                    laterBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    var waitAdd = DateTime.UtcNow.AddSeconds(3);
+                    while (qAdd.IsVisible && DateTime.UtcNow < waitAdd) pump();
+                    Check(!qAdd.StartImmediately && qAdd.Request?.QueueId == DownloadManager.MainQueueId, "Add to queue marks StartImmediately=false and attaches QueueId=main");
+                    var queuedJob = qAdd.AddToAsync(qMgr).GetAwaiter().GetResult();
+                    pump();
+                    Check(qMgr.Jobs.Single(j => j.Id == queuedJob.Id).Status == "Paused" && !qMgr.Queues.Single(x => x.Id == DownloadManager.MainQueueId).IsRunning, "Add to queue holds download waiting while Main download queue is stopped");
+                }
+                finally { if (qAdd.IsVisible) qAdd.Close(); }
+
+                var directJob = qMgr.AddAsync(new DownloadRequest("http://127.0.0.1:1/direct-only.bin")).GetAwaiter().GetResult();
+                qMgr.Pause(directJob.Id);
+                var dlList = (ListView)qMain.FindName("DownloadList");
+                var qNavItem = nav.Items.OfType<ListBoxItem>().Single(i => Equals(i.Tag, "Q:" + DownloadManager.MainQueueId));
+                nav.SelectedItem = qNavItem;
+                var qWait = DateTime.UtcNow.AddSeconds(3);
+                while (dlList.Items.Count != 1 && DateTime.UtcNow < qWait) pump();
+                Check(dlList.Items.Count == 1 && ((DownloadRow)dlList.Items[0]).QueueId == DownloadManager.MainQueueId, "Selecting queue in sidebar filters strictly to items in that queue");
+
+                var customQ = qMgr.CreateQueue("Night Batch", 2);
+                var q2Job = qMgr.AddAsync(new DownloadRequest("http://127.0.0.1:1/queued-b.bin", QueueId: DownloadManager.MainQueueId)).GetAwaiter().GetResult();
+                qMgr.MoveJobInQueue(DownloadManager.MainQueueId, q2Job.Id, -1);
+                var qOrderWait = DateTime.UtcNow.AddSeconds(3);
+                while ((dlList.Items.Count < 2 || ((DownloadRow)dlList.Items[0]).Id != q2Job.Id) && DateTime.UtcNow < qOrderWait) pump();
+                Check(dlList.Items.Count == 2 && ((DownloadRow)dlList.Items[0]).Id == q2Job.Id, "Queue view renders items strictly in queue execution order");
+
+                var schedWin = new SchedulerWindow(qMgr, customQ.Id) { Owner = qMain, ShowInTaskbar = false, WindowStyle = WindowStyle.None, Left = -10000, Top = -10000 };
+                try
+                {
+                    schedWin.Show();
+                    pump();
+                    Check(((ListBox)schedWin.FindName("QueueList")).Items.Count == 2, "SchedulerWindow lists Main and custom queues");
+                    ((CheckBox)schedWin.FindName("StartAtCheck")).IsChecked = true;
+                    ((RadioButton)schedWin.FindName("WeeklyRadio")).IsChecked = true;
+                    ((TextBox)schedWin.FindName("StartTimeBox")).Text = "02:30";
+                    ((CheckBox)schedWin.FindName("StopAtCheck")).IsChecked = true;
+                    ((TextBox)schedWin.FindName("StopTimeBox")).Text = "07:00";
+                    ((ComboBox)schedWin.FindName("CompletionCombo")).SelectedIndex = 1;
+                    ((Button)schedWin.FindName("ApplyScheduleBtn")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    pump();
+                    var updatedQ = qMgr.Queues.Single(x => x.Id == customQ.Id);
+                    Check(updatedQ.Schedule.Kind == QueueScheduleKind.Weekly && updatedQ.Schedule.StartTime == new TimeSpan(2, 30, 0) && updatedQ.Schedule.StopAtEnabled && updatedQ.CompletionActionName == "PlaySound", "SchedulerWindow persists weekly schedule, stop time, and completion action");
+                }
+                finally { schedWin.Close(); }
+                qMgr.DeleteQueue(customQ.Id);
+            }
+            finally { qMain.Close(); }
+        }
+        finally
+        {
+            try { Directory.Delete(dlRoot, true); } catch { }
+        }
+    }
+
+    private sealed class FeedbackStubHandler(System.Net.HttpStatusCode status, string json) : System.Net.Http.HttpMessageHandler
+    {
+        protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var resp = new System.Net.Http.HttpResponseMessage(status)
+            {
+                Content = new System.Net.Http.StringContent(json, System.Text.Encoding.UTF8, "application/json")
+            };
+            return Task.FromResult(resp);
+        }
     }
 }

@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using NT.Core;
@@ -48,9 +48,11 @@ public sealed class AppSettings
     public string UpdateEndpoint { get; set; } = "";
     public DateTimeOffset? LastUpdateCheckUtc { get; set; }
     public string SkippedUpdateVersion { get; set; } = "";
-    /// <summary>Settings schema marker. 2 = category folders default to on; 3 = completion sound defaults to on (a persisted false from the old default is switched once on load); 4 = 'open the download window when a download finishes' defaults to on. The migrations run once; later explicit choices carry the new marker.</summary>
+    /// <summary>Settings schema marker. 2 = category folders default to on; 3 = completion sound defaults to on (a persisted false from the old default is switched once on load); 4 = 'open the download window when a download finishes' defaults to on; 5 = extension installation guide shown once after install/upgrade. The migrations run once; later explicit choices carry the new marker.</summary>
     public int SettingsSchema { get; set; } = CurrentSchema;
-    public const int CurrentSchema = 4;
+    public const int CurrentSchema = 5;
+    /// <summary>Set to true once the browser-extension installation guide has been shown. Reset to false on upgrade from schema &lt; 5 so existing users see it once after upgrading to 1.5.0.</summary>
+    public bool ExtensionGuideShown { get; set; } = false;
     public bool EnableCategoryFolders { get; set; } = true;
     public string ProgramsFolder { get; set; } = "Programs";
     public string CompressedFolder { get; set; } = "Compressed";
@@ -84,6 +86,17 @@ public sealed class AppSettings
     public int ProxyPort { get; set; } = 8080;
     public string ProxyUsername { get; set; } = "";
     public string ProxyPasswordProtected { get; set; } = "";
+    public string DebridKeysProtected { get; set; } = "";
+    public string ArchivePasswordsProtected { get; set; } = "";
+    public bool EnableMultiLinkClipboardGrabber { get; set; } = false;
+    public bool AutoShowLinkGrabberOnBatch { get; set; } = true;
+    public int TorrentMaxActiveDownloads { get; set; } = 3;
+    public int TorrentMaxActiveSeeds { get; set; } = 3;
+    public string TorrentCompletedDirectory { get; set; } = "";
+    public bool TorrentMoveCompleted { get; set; } = false;
+    public string TorrentBindInterfaceIp { get; set; } = "";
+    public string TorrentBlocklistPath { get; set; } = "";
+    public int TorrentDiskCacheMiB { get; set; } = 32;
     public bool ProxyResolveHostsThroughProxy { get; set; } = true;
     public bool ProxyForDownloads { get; set; } = true;
     public bool ProxyForPeers { get; set; } = true;
@@ -112,7 +125,10 @@ public sealed class AppSettings
             if (settings.SettingsSchema < 2) settings.EnableCategoryFolders = true; // one-time switch; explicit choices saved afterwards carry schema 2
             if (settings.SettingsSchema < 3) settings.PlayCompletionSound = true; // one-time: the old default was off
             if (settings.SettingsSchema < 4) settings.ShowProgressOnCompletion = true; // one-time: the option did not exist before
-            settings.NotificationStyle = settings.ShowCompletionDialog ? NotificationStyle.Window : NotificationStyle.Toast;
+            if (settings.SettingsSchema < 5) settings.ExtensionGuideShown = false;  // one-time: show the extension guide after upgrading to 1.5.0
+            settings.NotificationStyle = settings.ShowCompletionDialog
+                ? NotificationStyle.Window
+                : (settings.ShowCompletionToast ? NotificationStyle.Toast : NotificationStyle.None);
             settings.SettingsSchema = CurrentSchema;
             if (string.IsNullOrWhiteSpace(settings.DownloadDirectory) || !Path.IsPathFullyQualified(settings.DownloadDirectory)) settings.DownloadDirectory = new AppSettings().DownloadDirectory;
             else if (string.Equals(Path.GetFileName(settings.DownloadDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)), "New Download Manager", StringComparison.OrdinalIgnoreCase)) settings.DownloadDirectory = new AppSettings().DownloadDirectory;
@@ -133,6 +149,16 @@ public sealed class AppSettings
             settings.ProxyPort = Bound(settings.ProxyPort, 1, 65535, 8080);
             settings.TorrentDownloadDirectory = (settings.TorrentDownloadDirectory ?? "").Trim();
             if (settings.TorrentDownloadDirectory.Length > 0 && !Path.IsPathFullyQualified(settings.TorrentDownloadDirectory)) settings.TorrentDownloadDirectory = "";
+            settings.DebridKeysProtected ??= "";
+            settings.ArchivePasswordsProtected ??= "";
+            settings.TorrentMaxActiveDownloads = Bound(settings.TorrentMaxActiveDownloads, 0, 100, 3);
+            settings.TorrentMaxActiveSeeds = Bound(settings.TorrentMaxActiveSeeds, 0, 100, 3);
+            settings.TorrentDiskCacheMiB = Bound(settings.TorrentDiskCacheMiB, 0, 512, 32);
+            settings.TorrentCompletedDirectory = (settings.TorrentCompletedDirectory ?? "").Trim();
+            if (settings.TorrentCompletedDirectory.Length > 0 && !Path.IsPathFullyQualified(settings.TorrentCompletedDirectory)) settings.TorrentCompletedDirectory = "";
+            settings.TorrentBindInterfaceIp = (settings.TorrentBindInterfaceIp ?? "").Trim();
+            if (settings.TorrentBindInterfaceIp.Length > 0 && !System.Net.IPAddress.TryParse(settings.TorrentBindInterfaceIp, out _)) settings.TorrentBindInterfaceIp = "";
+            settings.TorrentBlocklistPath = (settings.TorrentBlocklistPath ?? "").Trim();
             if (!Enum.IsDefined(settings.CompletionAction)) settings.CompletionAction = CompletionActionKind.None;
             settings.RunProgramPath ??= ""; settings.RunProgramArguments ??= ""; settings.SkippedUpdateVersion ??= "";
             settings.SessionCompletionAction = settings.CompletionRemember ? settings.CompletionAction : CompletionActionKind.None;
@@ -166,6 +192,12 @@ public sealed class AppSettings
         TorrentStopSeedingAtRatio = source.TorrentStopSeedingAtRatio; TorrentSeedRatioLimit = source.TorrentSeedRatioLimit;
         ProxyType = source.ProxyType; ProxyHost = source.ProxyHost; ProxyPort = source.ProxyPort; ProxyUsername = source.ProxyUsername;
         ProxyPasswordProtected = source.ProxyPasswordProtected; ProxyResolveHostsThroughProxy = source.ProxyResolveHostsThroughProxy;
+        DebridKeysProtected = source.DebridKeysProtected; ArchivePasswordsProtected = source.ArchivePasswordsProtected;
+        EnableMultiLinkClipboardGrabber = source.EnableMultiLinkClipboardGrabber; AutoShowLinkGrabberOnBatch = source.AutoShowLinkGrabberOnBatch;
+        TorrentMaxActiveDownloads = source.TorrentMaxActiveDownloads; TorrentMaxActiveSeeds = source.TorrentMaxActiveSeeds;
+        TorrentCompletedDirectory = source.TorrentCompletedDirectory; TorrentMoveCompleted = source.TorrentMoveCompleted;
+        TorrentBindInterfaceIp = source.TorrentBindInterfaceIp; TorrentBlocklistPath = source.TorrentBlocklistPath;
+        TorrentDiskCacheMiB = source.TorrentDiskCacheMiB;
         ProxyForDownloads = source.ProxyForDownloads; ProxyForPeers = source.ProxyForPeers; ProxyForTrackers = source.ProxyForTrackers;
         CheckForUpdates = source.CheckForUpdates; UpdateEndpoint = source.UpdateEndpoint; LastUpdateCheckUtc = source.LastUpdateCheckUtc; SkippedUpdateVersion = source.SkippedUpdateVersion;
         SessionCompletionAction = source.SessionCompletionAction;
@@ -174,6 +206,70 @@ public sealed class AppSettings
     /// <summary>Stores the password protected for the current Windows user; an empty value clears it. Never writes clear text.</summary>
     public void SetProxyPassword(string? password) => ProxyPasswordProtected = string.IsNullOrEmpty(password) ? "" : ProxySecret.Protect(password);
     public bool HasProxyPassword => ProxyPasswordProtected.Length > 0;
+    public bool HasDebridKeys => DebridKeysProtected.Length > 0;
+    public bool HasArchivePasswords => ArchivePasswordsProtected.Length > 0;
+
+    private static readonly byte[] SecretsEntropy = System.Text.Encoding.UTF8.GetBytes("NeoDM.Secrets.v1");
+
+    public IReadOnlyList<DebridCredential> GetDebridCredentials()
+    {
+        var json = UnprotectScoped(DebridKeysProtected, SecretsEntropy);
+        if (string.IsNullOrWhiteSpace(json)) return [];
+        try
+        {
+            var items = JsonSerializer.Deserialize<List<StoredDebridEntry>>(json);
+            if (items is null) return [];
+            return items
+                .Where(x => Enum.TryParse<DebridProvider>(x.Provider, true, out _) && !string.IsNullOrWhiteSpace(x.Token))
+                .Select(x => new DebridCredential(Enum.Parse<DebridProvider>(x.Provider, true), x.Token, x.Enabled))
+                .ToList();
+        }
+        catch { return []; }
+    }
+
+    public void SetDebridCredentials(IEnumerable<DebridCredential>? credentials)
+    {
+        var list = (credentials ?? [])
+            .Where(c => !string.IsNullOrWhiteSpace(c.ApiToken))
+            .Select(c => new StoredDebridEntry(c.Provider.ToString(), c.ApiToken.Trim(), c.Enabled))
+            .ToList();
+        DebridKeysProtected = list.Count == 0 ? "" : ProtectScoped(JsonSerializer.Serialize(list), SecretsEntropy);
+    }
+
+    public IReadOnlyList<string> GetArchivePasswords()
+    {
+        var json = UnprotectScoped(ArchivePasswordsProtected, SecretsEntropy);
+        if (string.IsNullOrWhiteSpace(json)) return [];
+        try
+        {
+            return (JsonSerializer.Deserialize<List<string>>(json) ?? [])
+                .Where(p => !string.IsNullOrEmpty(p))
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+        }
+        catch { return []; }
+    }
+
+    public void SetArchivePasswords(IEnumerable<string>? passwords)
+    {
+        var list = (passwords ?? [])
+            .Where(p => !string.IsNullOrEmpty(p))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        ArchivePasswordsProtected = list.Count == 0 ? "" : ProtectScoped(JsonSerializer.Serialize(list), SecretsEntropy);
+    }
+
+    private sealed record StoredDebridEntry(string Provider, string Token, bool Enabled);
+
+    private static string ProtectScoped(string plain, byte[] entropy) =>
+        Convert.ToBase64String(System.Security.Cryptography.ProtectedData.Protect(System.Text.Encoding.UTF8.GetBytes(plain), entropy, System.Security.Cryptography.DataProtectionScope.CurrentUser));
+
+    private static string? UnprotectScoped(string? blob, byte[] entropy)
+    {
+        if (string.IsNullOrEmpty(blob)) return null;
+        try { return System.Text.Encoding.UTF8.GetString(System.Security.Cryptography.ProtectedData.Unprotect(Convert.FromBase64String(blob), entropy, System.Security.Cryptography.DataProtectionScope.CurrentUser)); }
+        catch (Exception ex) when (ex is FormatException or System.Security.Cryptography.CryptographicException) { return null; }
+    }
     /// <summary>The configured proxy (with the decrypted password, kept in memory only), or null when none is set.
     /// A password that cannot be decrypted (other user/machine) is treated as absent rather than an error.</summary>
     public ProxyOptions? BuildProxy()

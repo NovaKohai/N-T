@@ -59,7 +59,12 @@ public sealed class TorrentController : IDisposable
             Encryption = s.TorrentEncryption switch { TorrentEncryptionMode.Required => TorrentEncryption.Required, TorrentEncryptionMode.Disabled => TorrentEncryption.Disabled, _ => TorrentEncryption.Enabled },
             MaxConnections = s.TorrentMaxConnections,
             MaxDownloadRate = KiBToBytes(s.TorrentMaxDownloadKiB), MaxUploadRate = KiBToBytes(s.TorrentMaxUploadKiB),
-            PeerProxy = peerProxy, TrackerProxy = trackerProxy
+            PeerProxy = peerProxy, TrackerProxy = trackerProxy,
+            MaxActiveDownloads = s.TorrentMaxActiveDownloads,
+            MaxActiveSeeds = s.TorrentMaxActiveSeeds,
+            BindInterfaceIp = string.IsNullOrWhiteSpace(s.TorrentBindInterfaceIp) ? null : s.TorrentBindInterfaceIp.Trim(),
+            BlocklistPath = string.IsNullOrWhiteSpace(s.TorrentBlocklistPath) ? null : s.TorrentBlocklistPath.Trim(),
+            DiskCacheMegabytes = s.TorrentDiskCacheMiB
         };
     }
     private static int KiBToBytes(int kib) => (int)Math.Min(int.MaxValue, Math.Max(0L, kib) * 1024L);
@@ -111,6 +116,9 @@ public sealed class TorrentController : IDisposable
             t.EnablePortForwarding = o.EnablePortForwarding; t.Encryption = o.Encryption; t.MaxConnections = o.MaxConnections;
             t.MaxDownloadRate = o.MaxDownloadRate; t.MaxUploadRate = o.MaxUploadRate;
             t.PeerProxy = o.PeerProxy; t.TrackerProxy = o.TrackerProxy;
+            t.MaxActiveDownloads = o.MaxActiveDownloads; t.MaxActiveSeeds = o.MaxActiveSeeds;
+            t.BindInterfaceIp = o.BindInterfaceIp; t.BlocklistPath = o.BlocklistPath;
+            t.DiskCacheMegabytes = o.DiskCacheMegabytes;
         });
     }
 
@@ -145,6 +153,25 @@ public sealed class TorrentController : IDisposable
     public async Task<(int Deleted, int Failed)> RemoveAsync(string id, bool deleteFiles) => await (await EnsureAsync()).RemoveDetailedAsync(id, deleteFiles);
     public IReadOnlyList<TorrentTrackerInfo> GetTrackers(string id) => _service?.GetTrackers(id) ?? [];
     public async Task<IReadOnlyList<TorrentPeerInfo>> GetPeersAsync(string id) => _service is not null ? await _service.GetPeersAsync(id) : [];
+    public async Task<TorrentReannounceResult> ReannounceAsync(string id, bool force = false)
+    {
+        var service = await EnsureAsync();
+        return await service.ReannounceAsync(id, force);
+    }
+    public DateTimeOffset? GetLastReannounced(string id) => _service?.GetLastReannounced(id);
+    private TorrentRssService? _rss;
+    public TorrentRssService Rss => _rss ??= new TorrentRssService(_stateDirectory);
+    public async Task ForceStartAsync(string id) => await (await EnsureAsync()).ForceStartAsync(id);
+    public async Task MoveQueueAsync(string id, int delta) => await (await EnsureAsync()).MoveQueueAsync(id, delta);
+    public async Task RecheckAsync(string id) => await (await EnsureAsync()).RecheckAsync(id);
+    public async Task MoveStorageAsync(string id, string newSaveDir) => await (await EnsureAsync()).MoveStorageAsync(id, newSaveDir);
+    public async Task SetTorrentRateLimitsAsync(string id, int maxDownBps, int maxUpBps) => await (await EnsureAsync()).SetTorrentRateLimitsAsync(id, maxDownBps, maxUpBps);
+    public async Task SetSeedRatioLimitAsync(string id, double maxRatio) => await (await EnsureAsync()).SetSeedRatioLimitAsync(id, maxRatio);
+    public async Task SetCategoryAndTagsAsync(string id, string? category, IEnumerable<string>? tags) => await (await EnsureAsync()).SetCategoryAndTagsAsync(id, category, tags);
+    public async Task<bool> RemoveTrackerAsync(string id, string trackerUrl) => _service is not null && await _service.RemoveTrackerAsync(id, trackerUrl);
+    public async Task BanPeerAsync(string ip) => await (await EnsureAsync()).BanPeerAsync(ip);
+    public async Task<bool> UnbanPeerAsync(string ip) => _service is not null && await _service.UnbanPeerAsync(ip);
+    public IReadOnlyList<string> GetBannedPeers() => _service?.GetBannedPeers() ?? [];
     public async Task AddTrackerAsync(string id, Uri trackerUri)
     {
         if (_service is not null) await _service.AddTrackerAsync(id, trackerUri);

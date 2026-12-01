@@ -18,6 +18,7 @@ public sealed class CountdownWindow : Window
     public CountdownWindow(CompletionActionKind kind, int seconds, int tickMilliseconds = 1000)
     {
         this.kind = kind; Remaining = Math.Max(1, seconds);
+        SetResourceReference(StyleProperty, typeof(Window));
         Title = "N&T"; Topmost = true; ShowInTaskbar = true; ResizeMode = ResizeMode.NoResize;
         SizeToContent = SizeToContent.WidthAndHeight; MinWidth = 380; WindowStartupLocation = WindowStartupLocation.CenterScreen;
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 18, 0, 0) };

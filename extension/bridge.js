@@ -14,6 +14,29 @@
     const t = String(value || '').split(';')[0].trim();
     return t.length <= 100 && /^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*\/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*$/.test(t) ? t : '';
   }
+  /** Extracts a safe file name from a Content-Disposition header (RFC 5987 filename* beats plain filename). */
+  function extractCdFilename(header) {
+    if (!header || typeof header !== 'string') return '';
+    const semi = header.indexOf(';');
+    if (semi < 0) return '';
+    let plain = '', extended = '';
+    const rest = header.slice(semi + 1);
+    const rx = /(?:^|;)\s*(filename\*|filename)\s*=\s*(?:"((?:\\.|[^"])*)"|([^;]*))/gi;
+    let m;
+    while ((m = rx.exec(rest)) !== null) {
+      const key = m[1].toLowerCase();
+      let val = (m[2] !== undefined ? m[2].replace(/\\(["\\])/g, '$1') : (m[3] || '')).trim();
+      if (!val) continue;
+      if (key === 'filename*' && !extended) {
+        const q1 = val.indexOf("'"), q2 = q1 >= 0 ? val.indexOf("'", q1 + 1) : -1;
+        if (q2 >= 0) val = val.slice(q2 + 1);
+        try { extended = decodeURIComponent(val); } catch { extended = val; }
+      } else if (key === 'filename' && !plain) {
+        try { plain = /%[0-9A-Fa-f]{2}/.test(val) ? decodeURIComponent(val) : val; } catch { plain = val; }
+      }
+    }
+    return baseName(extended || plain);
+  }
   /** Stops the browser's own download and leaves nothing behind: no partial file, no finished file, no history entry. */
   async function discard(item, api) {
     await quiet(() => api.cancel(item.id));
@@ -31,9 +54,10 @@
    */
   async function transfer(item, api, send, knownGet, hint) {
     if (!knownGet || !http(item.url) || !http(item.finalUrl || item.url) || item.state !== 'in_progress' || item.paused || item.byExtensionId || item.incognito) return { skipped: true };
-    const url = item.finalUrl || item.url;
+    const hintedUrl = (hint?.finalUrl && http(hint.finalUrl)) ? hint.finalUrl : '';
+    const url = (item.finalUrl && item.finalUrl !== item.url ? item.finalUrl : '') || hintedUrl || item.finalUrl || item.url;
     const current = await discard(item, api);
-    // (a) The name the browser itself decided (item, onDeterminingFilename hint, or the record seen while cancelling) and its content type; the app resolves the rest.
+    // (a) The name the browser itself decided (item, onDeterminingFilename/webRequest hint, or the record seen while cancelling) and its content type; the app resolves the rest.
     const fileName = baseName(item.filename || hint?.filename || current?.filename), mime = mimeOf(item.mime || hint?.mime || current?.mime);
     let failure;
     try {
@@ -48,6 +72,6 @@
     catch { return { ok: false, error: 'N&T could not take the download and the browser could not restart it: ' + url }; }
     return { ok: false, restarted: true, error: 'N&T was unavailable (' + (failure?.message || 'error') + '); the download was restarted in the browser.' };
   }
-  scope.NDMBridge = { http, ack, transfer, discard, baseName, mimeOf };
+  scope.NDMBridge = { http, ack, transfer, discard, baseName, mimeOf, extractCdFilename };
   if (typeof module !== 'undefined') module.exports = scope.NDMBridge;
 })(globalThis);

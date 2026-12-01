@@ -46,6 +46,7 @@ public sealed partial class DownloadRow : INotifyPropertyChanged
     public bool? ChecksumVerified { get; private set; }
     public string? ExpectedHash { get; private set; }
     public string? HashAlgorithm { get; private set; }
+    public string? QueueId { get; private set; }
     public IReadOnlyList<DownloadSegmentSnapshot> Segments { get; private set; } = Array.Empty<DownloadSegmentSnapshot>();
     /// <summary>One row per connection for the progress window; displays configured connections up to ConnectionLimit.</summary>
     public IReadOnlyList<DownloadSegmentRow> ConnectionRows
@@ -103,14 +104,14 @@ public sealed partial class DownloadRow : INotifyPropertyChanged
         if (job.Id != Id) throw new ArgumentException("Snapshot belongs to another download.", nameof(job));
         var speed = double.IsFinite(job.SpeedBytesPerSecond) ? Math.Max(0, job.SpeedBytesPerSecond) : 0;
         var progress = double.IsFinite(job.Progress) ? Math.Clamp(job.Progress, 0, 100) : 0;
-        bool changed = Referer != job.Referer || AddedAt != job.AddedAt || Url != job.Url || FileName != job.FileName || FilePath != job.FilePath || Status != job.Status || Error != job.Error || ScheduledAt != job.ScheduledAt || TotalBytes != job.TotalBytes || DownloadedBytes != job.DownloadedBytes || Speed != speed || Progress != progress || RemainingTime != job.RemainingTime || ResumeSupported != job.ResumeSupported || ActiveConnectionCount != job.ActiveConnectionCount || ConnectionLimit != job.ConnectionLimit || IsAssembling != job.IsAssembling || Math.Abs(AssemblyProgress - job.AssemblyProgress) >= 1.0 || SpeedLimit != job.SpeedLimitBytesPerSecond || ChecksumVerified != job.ChecksumVerified || ExpectedHash != job.ExpectedHash || HashAlgorithm != job.HashAlgorithm || !Segments.SequenceEqual(job.Segments);
+        bool changed = Referer != job.Referer || AddedAt != job.AddedAt || Url != job.Url || FileName != job.FileName || FilePath != job.FilePath || Status != job.Status || Error != job.Error || ScheduledAt != job.ScheduledAt || TotalBytes != job.TotalBytes || DownloadedBytes != job.DownloadedBytes || Speed != speed || Progress != progress || RemainingTime != job.RemainingTime || ResumeSupported != job.ResumeSupported || ActiveConnectionCount != job.ActiveConnectionCount || ConnectionLimit != job.ConnectionLimit || IsAssembling != job.IsAssembling || Math.Abs(AssemblyProgress - job.AssemblyProgress) >= 1.0 || SpeedLimit != job.SpeedLimitBytesPerSecond || ChecksumVerified != job.ChecksumVerified || ExpectedHash != job.ExpectedHash || HashAlgorithm != job.HashAlgorithm || QueueId != job.QueueId || !Segments.SequenceEqual(job.Segments);
         if (!changed) return false;
         Url = job.Url; FileName = job.FileName; FilePath = job.FilePath; Status = job.Status; Referer = job.Referer; AddedAt = job.AddedAt;
         TotalBytes = job.TotalBytes; DownloadedBytes = job.DownloadedBytes; Speed = speed; Progress = progress;
         Error = job.Error; ScheduledAt = job.ScheduledAt; RemainingTime = job.RemainingTime; ResumeSupported = job.ResumeSupported;
         ActiveConnectionCount = job.ActiveConnectionCount; ConnectionLimit = job.ConnectionLimit; Segments = job.Segments.ToArray();
         IsAssembling = job.IsAssembling; AssemblyProgress = job.AssemblyProgress;
-        SpeedLimit = job.SpeedLimitBytesPerSecond; ChecksumVerified = job.ChecksumVerified; ExpectedHash = job.ExpectedHash; HashAlgorithm = job.HashAlgorithm;
+        SpeedLimit = job.SpeedLimitBytesPerSecond; ChecksumVerified = job.ChecksumVerified; ExpectedHash = job.ExpectedHash; HashAlgorithm = job.HashAlgorithm; QueueId = job.QueueId;
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(null));
         return true;
     }
@@ -138,8 +139,42 @@ public sealed partial class DownloadRow : INotifyPropertyChanged
     public event PropertyChangedEventHandler? PropertyChanged;
 }
 
-public sealed record DownloadSegmentRow(int Number, DownloadSegmentSnapshot Snapshot, bool JobRunning = false, string JobStatus = "")
+public sealed class DownloadSegmentRow : INotifyPropertyChanged
 {
+    public int Number { get; }
+    public DownloadSegmentSnapshot Snapshot { get; private set; }
+    public bool JobRunning { get; private set; }
+    public string JobStatus { get; private set; }
+
+    public DownloadSegmentRow(int Number, DownloadSegmentSnapshot Snapshot, bool JobRunning = false, string JobStatus = "")
+    {
+        this.Number = Number;
+        this.Snapshot = Snapshot;
+        this.JobRunning = JobRunning;
+        this.JobStatus = JobStatus;
+    }
+
+    public void UpdateFrom(DownloadSegmentRow next)
+    {
+        if (Equals(Snapshot, next.Snapshot) && JobRunning == next.JobRunning && JobStatus == next.JobStatus) return;
+        string oldDownloaded = Downloaded, oldInfo = Info, oldRange = Range, oldBytes = Bytes, oldState = State;
+        double oldProgress = Progress;
+        Snapshot = next.Snapshot;
+        JobRunning = next.JobRunning;
+        JobStatus = next.JobStatus;
+        OnPropertyChanged(nameof(Snapshot));
+        OnPropertyChanged(nameof(JobRunning));
+        OnPropertyChanged(nameof(JobStatus));
+        if (oldDownloaded != Downloaded) OnPropertyChanged(nameof(Downloaded));
+        if (oldInfo != Info) OnPropertyChanged(nameof(Info));
+        if (oldRange != Range) OnPropertyChanged(nameof(Range));
+        if (oldBytes != Bytes) OnPropertyChanged(nameof(Bytes));
+        if (Math.Abs(oldProgress - Progress) > 1e-6) OnPropertyChanged(nameof(Progress));
+        if (oldState != State) OnPropertyChanged(nameof(State));
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+    private void OnPropertyChanged(string name) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
     public string Downloaded => Snapshot.DownloadedBytes > 0 || Snapshot.IsActive ? DownloadRow.FormatBytes(Snapshot.DownloadedBytes) : "";
     public string Info => !JobRunning && Snapshot.DownloadedBytes > 0 ? "Complete." :
                           Snapshot.IsActive ? "Receiving data..." :

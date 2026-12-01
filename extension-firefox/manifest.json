@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "N&T Integration",
-  "version": "1.4.6",
+  "version": "1.5.0",
   "description": "Send downloads and detected media to the N&T desktop download manager.",
   "icons": {
     "16": "icons/16.png",
@@ -11,7 +11,7 @@
   "browser_specific_settings": {
     "gecko": {
       "id": "neodm@unlimitedera.com",
-      "strict_min_version": "109.0"
+      "strict_min_version": "115.0"
     }
   },
   "permissions": [

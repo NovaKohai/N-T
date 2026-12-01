@@ -18,6 +18,20 @@ public sealed partial class DownloadManager
         job.ExpectedHash = w.Request.ExpectedHash;
         job.HashAlgorithm = w.Request.HashAlgorithm;
         job.ChecksumVerified = w.ChecksumVerified;
+        job.PackageId = w.Request.PackageId;
+        job.PackageName = w.Request.PackageName;
+        job.MirrorUrls = w.Request.MirrorUrls;
+        job.ActiveMirrorIndex = w.ActiveMirrorIndex;
+        var activeUrl = (w.ActiveMirrorIndex > 0 && w.Request.MirrorUrls is { Count: > 0 } mirrors && w.ActiveMirrorIndex <= mirrors.Count)
+            ? mirrors[w.ActiveMirrorIndex - 1]
+            : (w.ResolvedUrl ?? w.Request.Url);
+        var until = _hostLimiter.GetBackoffUntil(HostRateLimiter.GetHostKey(activeUrl));
+        if (until.HasValue && job.Status == "Downloading")
+        {
+            job.CooldownUntil = until;
+            int secs = Math.Max(1, (int)Math.Ceiling((until.Value - DateTimeOffset.UtcNow).TotalSeconds));
+            job.StatusDetail = $"Host cooldown ({secs}s)";
+        }
         return job;
     }
 
@@ -38,9 +52,11 @@ public sealed partial class DownloadManager
                     pair.Value.Cancellation.Dispose();
                 }
                 linked.Token.ThrowIfCancellationRequested();
+                var host = HostRateLimiter.GetHostKey(w.ResolvedUrl ?? w.Request.Url);
+                int effectiveConcurrency = _hostLimiter.GetAllowedConcurrency(host, options.MaxSegments);
                 Segment[] pending;
                 lock (gate) pending = w.Segments.Where(s => s.Done < s.Length && !running.ContainsKey(s))
-                    .Take(options.MaxSegments - running.Count).ToArray();
+                    .Take(Math.Max(0, effectiveConcurrency - running.Count)).ToArray();
                 foreach (var s in pending)
                 {
                     var cancellation = CancellationTokenSource.CreateLinkedTokenSource(linked.Token);
@@ -57,8 +73,8 @@ public sealed partial class DownloadManager
                 {
                     // An aggregate rate limit is already the bottleneck; avoid pointless
                     // cancellation/re-request churn and discarded throttle reservations.
-                    if (options.EnableDynamicSegmentation && options.MaxSegments > 1 && w.SpeedLimit == null &&
-                        running.Count < options.MaxSegments && w.Segments.Count < MaximumShards)
+                    if (options.EnableDynamicSegmentation && effectiveConcurrency > 1 && w.SpeedLimit == null &&
+                        running.Count < effectiveConcurrency && w.Segments.Count < MaximumShards)
                         candidate = running.Keys.Where(s => s.Active && s.Length - s.Done >= options.MinimumSegmentSize &&
                             (s.Length - s.Done) / 2 >= options.MinimumSegmentSize)
                             .OrderByDescending(s => s.Length - s.Done).FirstOrDefault();

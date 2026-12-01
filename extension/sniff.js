@@ -61,22 +61,24 @@
   const SEGMENT_TYPES = /^video\/(mp2t|iso\.segment)|^audio\/(aac|x-aac)$/i; // HLS/DASH segments, never a whole file
   const EXT_BY_MIME = { 'video/mp4': '.mp4', 'video/webm': '.webm', 'video/x-matroska': '.mkv', 'video/quicktime': '.mov', 'video/ogg': '.ogv', 'video/x-flv': '.flv', 'video/3gpp': '.3gp', 'audio/mp4': '.m4a', 'audio/x-m4a': '.m4a', 'audio/mpeg': '.mp3', 'audio/mp3': '.mp3', 'audio/webm': '.weba', 'audio/ogg': '.ogg', 'audio/wav': '.wav', 'audio/x-wav': '.wav', 'audio/flac': '.flac', 'audio/opus': '.opus', 'image/gif': '.gif', 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/avif': '.avif', 'image/svg+xml': '.svg', 'image/bmp': '.bmp', 'text/vtt': '.vtt', 'application/x-subrip': '.srt', 'text/srt': '.srt' };
 
-  const isSubtitleUrl = url => {
-    try {
-      const u = new URL(url);
-      return /\.(vtt|srt)($|[?#&])/i.test(u.pathname) || /[?&][^=]*=[^&]*\.(vtt|srt)($|[?#&])/i.test(u.search);
-    } catch { return false; }
-  };
+  const matchSubtitleParsed = u => /\.(vtt|srt)($|[?#&])/i.test(u.pathname) || (u.search && /[?&][^=]*=[^&]*\.(vtt|srt)($|[?#&])/i.test(u.search));
+  const isSubtitleUrl = url => { try { return matchSubtitleParsed(new URL(url)); } catch { return false; } };
   const isSubtitleMime = type => /^(text\/vtt|application\/x-subrip|text\/srt)/i.test(type);
-  const isDashUrl = url => {
-    try {
-      const u = new URL(url);
-      return /\.mpd($|[?#&])/i.test(u.pathname) || /[?&][^=]*=[^&]*\.mpd($|[?#&])/i.test(u.search);
-    } catch { return false; }
-  };
+  const matchDashParsed = u => /\.mpd($|[?#&])/i.test(u.pathname) || (u.search && /[?&][^=]*=[^&]*\.mpd($|[?#&])/i.test(u.search));
+  const isDashUrl = url => { try { return matchDashParsed(new URL(url)); } catch { return false; } };
   const isDashMime = type => /dash|\.mpd/i.test(type);
+  const matchHlsParsed = u => /\.m3u8($|[?#&])/i.test(u.pathname) || (u.search && (/[?&][^=]*=[^&]*\.m3u8($|[?#&])/i.test(u.search) || /\.m3u8/i.test(u.pathname + u.search))) || /\.m3u8/i.test(u.pathname);
+  const isHlsUrl = url => { try { return matchHlsParsed(new URL(url)); } catch { return false; } };
+  const isHlsMime = type => /mpegurl/i.test(type);
 
-  const header = (headers, name) => { const h = (headers || []).find(x => x.name && x.name.toLowerCase() === name); return h ? String(h.value || '') : ''; };
+  function header(headers, name) {
+    if (!headers || !headers.length) return '';
+    for (let i = 0; i < headers.length; i++) {
+      const h = headers[i];
+      if (h && h.name && h.name.toLowerCase() === name) return String(h.value || '');
+    }
+    return '';
+  }
   const isHttp = value => { try { const u = new URL(value); return (u.protocol === 'http:' || u.protocol === 'https:') && !u.username && !u.password; } catch { return false; } };
   const isGoogleVideo = u => /(^|\.)googlevideo\.com$/i.test(u.hostname) && /^\/videoplayback\/?$/i.test(u.pathname);
 
@@ -88,6 +90,7 @@
   /* ---- grouping: every piece of one resource maps to one canonical URL ---- */
   const RANGE_PARAMS = new Set('range bytestart byteend start end begin offset rn rbuf bytes from to sq seg segment fragment chunk part frag'.split(' '));
   const CACHE_PARAMS = new Set('_ _t ts cb nocache rnd random cachebust cachebuster'.split(' '));
+  const RANGE_AND_CACHE = new Set([...RANGE_PARAMS, ...CACHE_PARAMS]);
   const SIG_PARAMS = new Set('sig sig2 signature token tok hash hmac auth key st md5 expires exp wsauth sign sign2'.split(' '));
   const GOOGLE_PARAMS = new Set(['range', 'rn', 'rbuf', 'sq', 'ump', 'alr']); // per-request only; itag, id, expire, sig, lsig, mime, clen, dur stay
   const PATH_RANGE = /\/(?:range\/\d+-\d*|bytes[=_]\d+-\d*)(?=\/|$)/gi;
@@ -106,9 +109,8 @@
     let u; try { u = new URL(url); } catch { return String(url || ''); }
     const c = new URL(u.href); c.hash = '';
     if (isGoogleVideo(u)) { c.search = stripQuery(u, GOOGLE_PARAMS); return c.href; }
-    const hasSig = queryKeys(u).some(k => SIG_PARAMS.has(k)) || isHlsUrl(u.href);
-    const drop = hasSig ? RANGE_PARAMS : new Set([...RANGE_PARAMS, ...CACHE_PARAMS]);
-    c.search = stripQuery(u, drop);
+    const hasSig = queryKeys(u).some(k => SIG_PARAMS.has(k)) || matchHlsParsed(u);
+    c.search = stripQuery(u, hasSig ? RANGE_PARAMS : RANGE_AND_CACHE);
     const path = u.pathname.replace(PATH_RANGE, ''); if (path !== u.pathname) c.pathname = path || '/';
     return c.href;
   }
@@ -177,35 +179,27 @@
     let name = u.pathname.split('/').pop(); try { name = decodeURIComponent(name); } catch {}
     return { key: u.origin + u.pathname.replace(/\d+/g, '#') + '|' + type, path: u.pathname, nameHit: FRAG_NAME.test(name) };
   }
-  const isHlsUrl = url => {
-    try {
-      const u = new URL(url);
-      return /\.m3u8($|[?#&])/i.test(u.pathname) || /[?&][^=]*=[^&]*\.m3u8($|[?#&])/i.test(u.search) || /\.m3u8/i.test(u.pathname + u.search);
-    } catch { return false; }
-  };
-  const isHlsMime = type => /mpegurl/i.test(type);
   const isSegmentUrl = u => {
     try {
       const p = u.pathname.toLowerCase();
       if (/\.(ts|m4s)($|[?#&])/i.test(p) || p.endsWith('.ts') || p.endsWith('.m4s')) return true;
-      if (/[?&][^=]*=[^&]*\.(ts|m4s)($|[?#&])/i.test(u.search) || /\.(ts|m4s)($|[?#&])/i.test(u.search)) return true;
+      if (u.search && (/[?&][^=]*=[^&]*\.(ts|m4s)($|[?#&])/i.test(u.search) || /\.(ts|m4s)($|[?#&])/i.test(u.search))) return true;
       let name = p.split('/').pop() || '';
       try { name = decodeURIComponent(name); } catch {}
       return FRAG_NAME.test(name);
     } catch { return false; }
   };
-  const isGoogleVideoUrl = url => {
-    try {
-      const u = new URL(url);
-      return /(^|\.)googlevideo\.com$/i.test(u.hostname) && /^\/videoplayback\/?$/i.test(u.pathname);
-    } catch { return false; }
-  };
   const NON_MEDIA_EXT = /\.(?:js|css|woff2?|ttf|eot|otf|wasm|map)(?:[?#]|$)/i;
   const isMediaResponse = details => {
-    if (!details) return false;
-    if (details.url && NON_MEDIA_EXT.test(details.url)) return false;
+    if (!details || !details.url) return false;
+    const raw = details.url;
+    if (raw[0] !== 'h' && raw[0] !== 'H' && !/^https?:/i.test(raw)) return false;
+    if (NON_MEDIA_EXT.test(raw)) return false;
     const type = header(details.responseHeaders, 'content-type').trim().toLowerCase();
-    return /^(video|audio|image)\//i.test(type) || isHlsMime(type) || isHlsUrl(details.url) || isDashMime(type) || isDashUrl(details.url) || isSubtitleUrl(details.url) || isSubtitleMime(type) || isGoogleVideoUrl(details.url);
+    if (/^(video|audio|image)\//i.test(type) || isHlsMime(type) || isDashMime(type) || isSubtitleMime(type)) return true;
+    // Parse URL at most once for extension/host hints
+    let u; try { u = new URL(raw); } catch { return false; }
+    return matchHlsParsed(u) || matchDashParsed(u) || matchSubtitleParsed(u) || isGoogleVideo(u);
   };
 
   /**
@@ -222,9 +216,9 @@
     const type = header(details.responseHeaders, 'content-type').split(';')[0].trim().toLowerCase();
 
     // HLS or DASH stream manifest (.m3u8, .mpd): offered as a complete MP4 video download via FFmpeg
-    if (isHlsUrl(details.url) || isHlsMime(type) || isDashUrl(details.url) || isDashMime(type)) {
+    if (matchHlsParsed(u) || isHlsMime(type) || matchDashParsed(u) || isDashMime(type)) {
       const url = canonicalUrl(u.href);
-      const isDash = isDashUrl(details.url) || isDashMime(type);
+      const isDash = matchDashParsed(u) || isDashMime(type);
       const initiator = details.initiator || '';
       const documentUrl = details.documentUrl || '';
       out.item = { id: url, url: u.href, rawUrl: u.href, groupKey: url, kind: 'video', track: 'stream', isHls: true, isDash, complete: true, size: 0, quality: extractQuality(u.href) || (isDash ? 'DASH' : ''), mime: isDash ? 'application/dash+xml' : 'application/vnd.apple.mpegurl', source: 'net', initiator, documentUrl };
@@ -232,7 +226,7 @@
     }
 
     // Subtitle stream / track (.vtt / .srt)
-    if (isSubtitleUrl(details.url) || isSubtitleMime(type)) {
+    if (matchSubtitleParsed(u) || isSubtitleMime(type)) {
       const url = canonicalUrl(u.href);
       const size = totalSize(details.statusCode, details.responseHeaders);
       out.item = { id: url, url, rawUrl: u.href, groupKey: url, kind: 'subtitle', track: 'subtitle', isSubtitle: true, complete: true, size, quality: 'Subtitles', mime: type || (/\.srt/i.test(u.pathname) ? 'application/x-subrip' : 'text/vtt'), source: 'net' };
@@ -249,8 +243,9 @@
       out.item = { id: u.href, url: u.href, kind: type === 'image/gif' ? 'gif' : 'image', track: 'file', complete: true, size, quality: '', mime: type, source: 'net' };
       return out;
     }
-    if (!isGoogleVideo(u) && (!/^(video|audio)\//.test(type) || MANIFEST_TYPES.test(type))) return out;
-    if (isGoogleVideo(u)) {
+    const gv = isGoogleVideo(u);
+    if (!gv && (!/^(video|audio)\//.test(type) || MANIFEST_TYPES.test(type))) return out;
+    if (gv) {
       const g = describeGoogle(u); if (!g) return out;
       let size = g.clen || totalSize(details.statusCode, details.responseHeaders);
       if (!g.clen) {
@@ -302,7 +297,7 @@
     const effectiveUrl = (isBlob && pageUrl && isHttp(pageUrl)) ? pageUrl : url;
     if (!isHttp(effectiveUrl)) return null;
     let u; try { u = new URL(effectiveUrl); } catch { return null; }
-    if (tag === 'track' || isSubtitleUrl(u.href)) {
+    if (tag === 'track' || matchSubtitleParsed(u)) {
       const key = canonicalUrl(u.href);
       const item = { id: key, url: key, rawUrl: u.href, groupKey: key, kind: 'subtitle', track: 'subtitle', isSubtitle: true, complete: true, size: 0, quality: 'Subtitles', mime: /\.srt/i.test(u.pathname) ? 'application/x-subrip' : 'text/vtt', source: 'dom', primary: false };
       if (title) item.title = title;
@@ -311,8 +306,8 @@
     if (isGoogleVideo(u)) return null; // handled with proper itag knowledge by the network sniffer
     const isYt = /(^|\.)youtube\.com$/i.test(u.hostname) || /(^|\.)youtu\.be$/i.test(u.hostname);
     const key = isYt ? (canonicalUrl(u.origin + u.pathname + (u.searchParams.get('v') ? '?v=' + u.searchParams.get('v') : ''))) : canonicalUrl(u.href);
-    const isHls = isHlsUrl(u.href);
-    const isDash = isDashUrl(u.href);
+    const isHls = matchHlsParsed(u);
+    const isDash = matchDashParsed(u);
     let quality = tag === 'audio' ? '' : extractQuality(u.href);
     if (!quality && height > 0) quality = qualityFromHeight(height);
     const estimatedSize = duration > 0 ? estimateBytes(duration, height || (quality ? parseInt(quality, 10) : 0) || 720, tag === 'audio') : 0;
@@ -333,7 +328,16 @@
     if (old.ambiguous && item.ambiguous) m.ambiguous = true; else delete m.ambiguous;
     out.unshift(m); return out.slice(0, max);
   }
-  const sameItem = (a, b) => { const strip = x => x && JSON.stringify({ ...x, time: 0 }); return strip(a) === strip(b); };
+  const ITEM_CMP_KEYS = ['id', 'url', 'rawUrl', 'groupKey', 'kind', 'track', 'isHls', 'isDash', 'isSubtitle', 'complete', 'size', 'estimatedSize', 'duration', 'quality', 'mime', 'source', 'title', 'primary', 'ambiguous', 'initiator', 'documentUrl', 'segKey'];
+  function sameItem(a, b) {
+    if (a === b) return true;
+    if (!a || !b) return false;
+    for (let i = 0; i < ITEM_CMP_KEYS.length; i++) {
+      const k = ITEM_CMP_KEYS[i];
+      if (a[k] !== b[k]) return false;
+    }
+    return true;
+  }
 
   /**
    * Feed one response into the per-tab state { items, pieces, segs, segmented, mse }. Returns true when the visible list changed,
@@ -363,31 +367,60 @@
     const next = { ...item, time: now }; if (segKey) next.segKey = segKey;
     const before = state.items.find(i => i.id === next.id);
     state.items = merge(state.items, next);
-    return !sameItem(before, state.items.find(i => i.id === next.id));
+    const after = state.items[0];
+    return !sameItem(before, after && after.id === next.id ? after : state.items.find(i => i.id === next.id));
   }
   /** Clear everything learned about the current page. */
   function resetTracking(state) { state.items = []; state.pieces = {}; state.segs = {}; state.segmented = {}; state.mse = false; }
 
   const SEGMENTED_ROW = { id: 'neodm-segmented', kind: 'info', info: true, text: 'Segmented stream, cannot be saved as one file' };
-  const familyOf = i => { try { return new URL(i.url).origin; } catch { return ''; } };
+  const familyOf = (i, cache) => {
+    if (cache && cache.has(i.url)) return cache.get(i.url);
+    let o = ''; try { o = new URL(i.url).origin; } catch {}
+    if (cache) cache.set(i.url, o);
+    return o;
+  };
   const isFile = i => i.track === 'file' && i.kind !== 'image' && i.kind !== 'gif';
   /** Items to show: primary first, then complete files by size, leftovers dropped, capped. `info` adds the segmented-stream row. */
-  function listItems(state, { max = 30, info = false } = {}) {
-    const hasHls = (state.items || []).some(i => i.isHls);
-    const hasPrimary = (state.items || []).some(i => i.primary);
-    let list = (state.items || []).filter(i => {
-      if (i.primary || i.isHls) return true;
-      if (hasPrimary && (i.track === 'video-only' || i.track === 'audio-only')) return false;
-      // If we captured an HLS stream on this tab, hide raw segment chunks
-      if (hasHls && !i.isHls && !i.primary && (i.size || 0) < 16 * 1024 * 1024) return false;
-      if (state.mse && i.ambiguous && !i.primary) return false;
-      return true;
-    });
+  function listItems(state, { max = 30 } = {}) {
+    const rawItems = state.items || [];
+    let hasHls = false, hasPrimary = false;
+    for (let i = 0; i < rawItems.length; i++) {
+      if (rawItems[i].isHls) hasHls = true;
+      if (rawItems[i].primary) hasPrimary = true;
+      if (hasHls && hasPrimary) break;
+    }
+    const list = [];
+    for (let idx = 0; idx < rawItems.length; idx++) {
+      const i = rawItems[idx];
+      if (!i.primary && !i.isHls) {
+        if (hasPrimary && (i.track === 'video-only' || i.track === 'audio-only')) continue;
+        if (hasHls && (i.size || 0) < 16 * 1024 * 1024) continue;
+        if (state.mse && i.ambiguous) continue;
+      }
+      list.push(i);
+    }
+    const originCache = new Map();
     const biggest = {};
-    for (const i of list) if (isFile(i)) biggest[familyOf(i)] = Math.max(biggest[familyOf(i)] || 0, i.size || 0);
-    list = list.filter(i => i.primary || i.isHls || !isFile(i) || !(biggest[familyOf(i)] >= MIN_SIZE && (i.size || 0) < biggest[familyOf(i)] * 0.1));
-    list = list.map((i, n) => [i, n]).sort(([a, x], [b, y]) => (!!b.primary - !!a.primary) || (!!b.isHls - !!a.isHls) || (!!b.complete - !!a.complete) || ((b.size || 0) - (a.size || 0)) || (x - y)).map(([i]) => i).slice(0, max);
-    return list;
+    for (let idx = 0; idx < list.length; idx++) {
+      const i = list[idx];
+      if (isFile(i)) {
+        const fam = familyOf(i, originCache);
+        const cur = biggest[fam] || 0;
+        if ((i.size || 0) > cur) biggest[fam] = i.size || 0;
+      }
+    }
+    const filtered = [];
+    for (let idx = 0; idx < list.length; idx++) {
+      const i = list[idx];
+      if (!i.primary && !i.isHls && isFile(i)) {
+        const big = biggest[familyOf(i, originCache)];
+        if (big >= MIN_SIZE && (i.size || 0) < big * 0.1) continue;
+      }
+      filtered.push([i, filtered.length]);
+    }
+    filtered.sort(([a, x], [b, y]) => (!!b.primary - !!a.primary) || (!!b.isHls - !!a.isHls) || (!!b.complete - !!a.complete) || ((b.size || 0) - (a.size || 0)) || (x - y));
+    return filtered.slice(0, max).map(([i]) => i);
   }
   /** The tab's list without the typed filter applied; used by tests and by the popup after filtering. */
   const withInfo = (state, list) => (state.segmented && Object.keys(state.segmented).length && !list.some(i => i.isHls) ? [...list, { ...SEGMENTED_ROW }] : list);
@@ -415,22 +448,28 @@
    * Suggested file name sent as optional `fileName`. For URLs with a real file name we leave the choice to the app (empty)
    * unless the stream URL has no usable name (googlevideo "videoplayback"). Track suffix prevents audio/video clobbering.
    */
-  function suggestedName(item, title) {
+  function suggestedName(item, title, quality = '') {
     const stem = safeName(title); if (!stem) return '';
+    const qStr = String(quality || '').trim().toLowerCase();
+    const wantMp3 = qStr.includes('mp3');
+    const wantM4a = !wantMp3 && (qStr === 'audio' || qStr === 'm4a' || qStr.includes('quality=audio') || qStr.includes('quality=m4a'));
     let urlHasName = false;
     try { const base = new URL(item.url).pathname.split('/').pop(); urlHasName = /\.[a-z0-9]{2,5}$/i.test(base) && !/^videoplayback/i.test(base) && !/\.m3u8$/i.test(base); } catch {}
-    if (urlHasName && item.source === 'dom' && !item.isHls) return '';
-    const suffix = item.track === 'audio-only' ? ' (audio only)' : item.track === 'video-only' ? ' (video only)' : '';
-    const quality = item.quality && item.track !== 'audio-only' && item.quality !== 'HLS' ? ' ' + item.quality : '';
-    const ext = extensionFor(item);
-    return Array.from(stem).slice(0, 255 - ext.length - suffix.length - quality.length).join('') + quality + suffix + ext;
+    if (!wantMp3 && !wantM4a && urlHasName && item.source === 'dom' && !item.isHls) return '';
+    const ext = wantMp3 ? '.mp3' : wantM4a ? '.m4a' : extensionFor(item);
+    const suffix = (wantMp3 || wantM4a) ? '' : (item.track === 'audio-only' ? ' (audio only)' : item.track === 'video-only' ? ' (video only)' : '');
+    const qVal = (wantMp3 || wantM4a) ? '' : (qStr && /quality=(\d+p)/.test(qStr) ? RegExp.$1 : (item.quality && item.track !== 'audio-only' && item.quality !== 'HLS' ? item.quality : ''));
+    const qualityPart = qVal ? ' ' + qVal : '';
+    return Array.from(stem).slice(0, 255 - ext.length - suffix.length - qualityPart.length).join('') + qualityPart + suffix + ext;
   }
 
   function qualityBadgeInfo(item, qualityOverride) {
     if (!item) return { label: 'MEDIA', cls: 'q-def' };
     if (item.isSubtitle || item.kind === 'subtitle') return { label: 'CC', cls: 'q-sub' };
-    if (item.kind === 'audio' || item.track === 'audio-only') return { label: 'AUDIO', cls: 'q-audio' };
     const q = String(qualityOverride !== undefined ? qualityOverride : (item.quality || '')).trim().toLowerCase();
+    if (q === 'mp3' || q === 'quality=mp3') return { label: 'MP3', cls: 'q-audio' };
+    if (q === 'm4a' || q === 'quality=m4a' || q === 'quality=audio') return { label: 'M4A', cls: 'q-audio' };
+    if (item.kind === 'audio' || item.track === 'audio-only') return { label: 'AUDIO', cls: 'q-audio' };
     if (q === '2160p' || q === '4k' || q === '4320p' || q === '8k') return { label: q === '8k' || q === '4320p' ? '8K' : '4K UHD', cls: 'q-4k' };
     if (q === '1440p' || q === '2k') return { label: '1440p', cls: 'q-2k' };
     if (q === '1080p') return { label: '1080p HD', cls: 'q-1080p' };

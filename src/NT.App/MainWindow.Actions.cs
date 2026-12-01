@@ -1,4 +1,4 @@
-using System.ComponentModel;
+﻿using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Windows;
@@ -26,7 +26,7 @@ public partial class MainWindow
         _adding = true;
         try
         {
-            var dialog = new AddDownloadWindow(initialUrl, _settings.MaxConcurrentDownloads, _manager.Jobs, _settings.DownloadDirectory, fileName => CategoryHelper.GetDownloadPath(fileName, _settings)) { Owner = this };
+            var dialog = new AddDownloadWindow(initialUrl, _settings.MaxConcurrentDownloads, _manager.Jobs, _settings.DownloadDirectory, fileName => CategoryHelper.GetDownloadPath(fileName, _settings), (url, ct) => _manager.ProbeNameAsync(new DownloadRequest(url), ct), _manager.Queues, ActiveQueueId) { Owner = this };
             if (dialog.ShowDialog() != true) return;
             if (dialog.DesiredConcurrency.HasValue && dialog.DesiredConcurrency.Value != _settings.MaxConcurrentDownloads)
             {
@@ -47,7 +47,12 @@ public partial class MainWindow
             else
             {
                 job = await dialog.AddToAsync(_manager, startPaused: false);
-                Notice.Text = "Download added to queue.";
+                var q = _manager.Queues.FirstOrDefault(x => string.Equals(x.Id, job.QueueId, StringComparison.Ordinal));
+                Notice.Text = q is null
+                    ? "Download added to queue."
+                    : q.IsRunning
+                        ? $"Added to \"{q.Name}\" (queued)."
+                        : $"Added to \"{q.Name}\" (waiting — click Start queue to begin).";
             }
             Search.Clear();
             Navigation.SelectedIndex = 0;
@@ -73,6 +78,7 @@ public partial class MainWindow
         if (!EnsureTorrents()) return;
         _adding = true;
         try { await _torrents.AddMagnetAsync(magnet); }
+        catch (Exception ex) { ErrorHandler.Record("AddMagnet", ex); Notice.Text = ErrorHandler.FriendlyMessage(ex); }
         finally { _adding = false; }
     }
 
@@ -84,19 +90,20 @@ public partial class MainWindow
         if (!EnsureTorrents()) return;
         _adding = true;
         try { await _torrents.AddTorrentPathAsync(path); }
+        catch (Exception ex) { ErrorHandler.Record("AddTorrentPath", ex); Notice.Text = ErrorHandler.FriendlyMessage(ex); }
         finally { _adding = false; }
     }
 
     private async void AddTorrentFile_Click(object sender, RoutedEventArgs e)
     {
         if (!EnsureTorrents()) return;
-        await _torrents.PickTorrentFileAsync();
+        await ErrorHandler.GuardAsync("AddTorrentFile", () => _torrents.PickTorrentFileAsync(), msg => Notice.Text = msg);
     }
 
     private async Task PerformAsync(Func<Task> action, string success)
     {
         try { await action(); Refresh(); Notice.Text = success; }
-        catch (Exception) { MessageBox.Show(this, "This action could not be completed. Check the download and destination folder, then try again.", "N&T", MessageBoxButton.OK, MessageBoxImage.Warning); }
+        catch (Exception ex) { ErrorHandler.Record("MainWindow.PerformAsync", ex); MessageBox.Show(this, "This action could not be completed. Check the download and destination folder, then try again.", "N&T", MessageBoxButton.OK, MessageBoxImage.Warning); }
     }
 
     private Task PauseRow(DownloadRow row) { if (row.IsTorrent) return _torrents.PauseAsync(row); _manager.Pause(row.Id); return Task.CompletedTask; }
@@ -105,7 +112,7 @@ public partial class MainWindow
     private void Perform(Action action, string success)
     {
         try { action(); Refresh(); Notice.Text = success; }
-        catch (Exception) { MessageBox.Show(this, "This action could not be completed. Check the download and destination folder, then try again.", "N&T", MessageBoxButton.OK, MessageBoxImage.Warning); }
+        catch (Exception ex) { ErrorHandler.Record("MainWindow.Perform", ex); MessageBox.Show(this, "This action could not be completed. Check the download and destination folder, then try again.", "N&T", MessageBoxButton.OK, MessageBoxImage.Warning); }
     }
 
     private async void Pause_Click(object sender, RoutedEventArgs e)
@@ -125,20 +132,90 @@ public partial class MainWindow
         if (dialog.ShowDialog() == true) { Refresh(); Notice.Text = schedule ? "Schedule updated." : "Speed limit updated."; }
     }
 
+    private readonly Queue<(string Urls, string? Referer, string? Cookies)> _pendingBulkImports = new();
+
     private void Bulk_Click(object sender, RoutedEventArgs e) => ShowBulkImport();
 
-    public void ShowBulkImport(string? initialUrls = null)
+    public void ShowBulkImport(string? initialUrls = null, string? defaultReferer = null, string? defaultCookies = null)
     {
-        if (_adding) return;
+        if (_adding)
+        {
+            if (!string.IsNullOrWhiteSpace(initialUrls))
+            {
+                _pendingBulkImports.Enqueue((initialUrls, defaultReferer, defaultCookies));
+                Notice.Text = "A dialog is open — incoming batch links were queued and will open next.";
+            }
+            return;
+        }
         _adding = true;
         try
         {
-            BringToFront();
-            new BulkImportWindow(_manager, _torrents, _settings, initialUrls) { Owner = this }.ShowDialog();
-            Refresh();
+            string? nextUrls = initialUrls;
+            string? nextReferer = defaultReferer;
+            string? nextCookies = defaultCookies;
+            while (true)
+            {
+                BringToFront();
+                new BulkImportWindow(_manager, _torrents, _settings, nextUrls, nextReferer, nextCookies) { Owner = this }.ShowDialog();
+                Refresh();
+                if (_pendingBulkImports.Count == 0) break;
+                (nextUrls, nextReferer, nextCookies) = _pendingBulkImports.Dequeue();
+            }
             Notice.Text = "Import closed. Per-line results were shown in the import dialog.";
         }
         finally { _adding = false; }
+    }
+
+    private readonly Queue<string> _pendingLinkGrabberInputs = new();
+
+    public void ShowLinkGrabber(string? initialText = null)
+    {
+        if (_adding)
+        {
+            if (!string.IsNullOrWhiteSpace(initialText))
+            {
+                _pendingLinkGrabberInputs.Enqueue(initialText);
+                Notice.Text = "A dialog is open — incoming links were queued for LinkGrabber.";
+            }
+            return;
+        }
+        _adding = true;
+        try
+        {
+            string? nextInput = initialText;
+            while (true)
+            {
+                BringToFront();
+                var win = new LinkGrabberWindow(_manager, _torrents, _settings, nextInput) { Owner = this };
+                win.ShowDialog();
+                Refresh();
+                if (win.AddedCount > 0) Notice.Text = $"LinkGrabber queued {win.AddedCount} download{(win.AddedCount == 1 ? "" : "s")}.";
+                if (_pendingLinkGrabberInputs.Count == 0) break;
+                nextInput = _pendingLinkGrabberInputs.Dequeue();
+            }
+        }
+        finally { _adding = false; }
+    }
+
+    private void LinkGrabber_Click(object sender, RoutedEventArgs e)
+    {
+        string? initial = _pendingClipboardBatch;
+        _pendingClipboardBatch = null;
+        ShowLinkGrabber(initial);
+    }
+
+    private void CreateTorrent_Click(object sender, RoutedEventArgs e)
+    {
+        if (!EnsureTorrents()) return;
+        _torrents.ShowCreateTorrent();
+        Refresh();
+    }
+
+    private void RssFeeds_Click(object sender, RoutedEventArgs e)
+    {
+        if (!EnsureTorrents()) return;
+        _torrents.ShowRssFeeds();
+        Refresh();
     }
 
     private void LinkGenerator_Click(object sender, RoutedEventArgs e)
@@ -221,7 +298,7 @@ public partial class MainWindow
     private void List_DoubleClick(object sender, MouseButtonEventArgs e)
     {
         if (ItemsControl.ContainerFromElement(DownloadList, e.OriginalSource as DependencyObject) is not ListViewItem) return;
-        if (Selected is { IsComplete: true, IsTorrent: false }) Open_Click(sender, e); else Progress_Click(sender, e);
+        if (Selected is { IsComplete: true }) Open_Click(sender, e); else Progress_Click(sender, e);
     }
 
     private void Progress_Click(object sender, RoutedEventArgs e)
@@ -303,6 +380,14 @@ public partial class MainWindow
     private void Refresh_Click(object sender, RoutedEventArgs e) => Refresh(true);
     private void Exit_Click(object sender, RoutedEventArgs e) => Close();
 
+    private void ExtensionGuide_Click(object sender, RoutedEventArgs e) => new ExtensionGuideWindow { Owner = this }.Show();
+
+    private void Feedback_Click(object sender, RoutedEventArgs e)
+    {
+        var shot = ErrorHandler.CaptureWindowPng(this) ?? ErrorHandler.CaptureBestEffortPng();
+        new FeedbackWindow(_settings, initialScreenshotPng: shot) { Owner = this }.ShowDialog();
+    }
+
     private void Help_Click(object sender, RoutedEventArgs e) => MessageBox.Show(this, "Ctrl+N  Add URL\nCtrl+F  Search\nCtrl+V  Paste URL (outside text inputs)\nF5  Refresh\nEnter  Inspect selected download / open completed file\nDelete  Remove selected entries (confirmation, optional delete from disk)\nAlt  Menu access keys", "Keyboard shortcuts");
 
     public UpdateController? Updates { get; set; }
@@ -310,7 +395,12 @@ public partial class MainWindow
     private async void CheckUpdates_Click(object sender, RoutedEventArgs e)
     {
         if (Updates is null) { Notice.Text = "Update checks are not available."; return; }
-        Notice.Text = "Checking for updates…"; await Updates.CheckNowAsync(); Notice.Text = "Ready";
+        await ErrorHandler.GuardAsync("MainWindow.CheckUpdates", async () =>
+        {
+            Notice.Text = "Checking for updates…";
+            await Updates.CheckNowAsync();
+            Notice.Text = "Ready";
+        }, msg => Notice.Text = msg);
     }
 
     private void About_Click(object sender, RoutedEventArgs e) => new AboutWindow { Owner = this }.ShowDialog();
@@ -338,12 +428,19 @@ public partial class MainWindow
 
     public void UpdateQueueConcurrentButton()
     {
+        if (_filter.StartsWith("Q:", StringComparison.Ordinal) && _manager.Queues.FirstOrDefault(q => q.Id == _filter[2..]) is { } activeQ)
+        {
+            QueueConcurrentButton.Content = activeQ.MaxConcurrentDownloads == 1 ? $"{activeQ.Name}: 1 at a time" : $"{activeQ.Name}: {activeQ.MaxConcurrentDownloads} at a time";
+            return;
+        }
         int conc = _manager.MaxConcurrentDownloads;
         QueueConcurrentButton.Content = conc == 1 ? "Queue: 1 at a time" : $"Queue: {conc} at a time";
     }
 
     private void QueueConcurrentButton_Click(object sender, RoutedEventArgs e)
     {
+        var activeQ = _filter.StartsWith("Q:", StringComparison.Ordinal) ? _manager.Queues.FirstOrDefault(q => q.Id == _filter[2..]) : null;
+        int currentLimit = activeQ?.MaxConcurrentDownloads ?? _manager.MaxConcurrentDownloads;
         var menu = new System.Windows.Controls.ContextMenu();
         var presets = new (string Label, int Count)[]
         {
@@ -357,21 +454,30 @@ public partial class MainWindow
         };
         foreach (var (label, count) in presets)
         {
-            var item = new System.Windows.Controls.MenuItem { Header = label, IsChecked = _manager.MaxConcurrentDownloads == count };
+            var item = new System.Windows.Controls.MenuItem { Header = label, IsChecked = currentLimit == count };
             int current = count;
             item.Click += (_, _) =>
             {
-                _manager.MaxConcurrentDownloads = current;
-                _settings.MaxConcurrentDownloads = current;
-                _saveSettings();
-                UpdateQueueConcurrentButton();
-                Refresh();
-                Notice.Text = current == 1 ? "Queue set to 1 download at a time (sequential)." : $"Queue set to {current} downloads at a time.";
+                if (activeQ is not null)
+                {
+                    _manager.ConfigureQueue(activeQ.Id, new DownloadQueueSettings(activeQ.Name, current, activeQ.Schedule, activeQ.CompletionActionName, activeQ.CompletionForce));
+                    UpdateQueueConcurrentButton();
+                    Refresh();
+                    Notice.Text = $"\"{activeQ.Name}\" set to {current} {(current == 1 ? "download" : "downloads")} at a time.";
+                }
+                else
+                {
+                    _manager.MaxConcurrentDownloads = current;
+                    _settings.MaxConcurrentDownloads = current;
+                    _saveSettings();
+                    UpdateQueueConcurrentButton();
+                    Refresh();
+                    Notice.Text = current == 1 ? "Direct downloads set to 1 at a time (sequential)." : $"Direct downloads set to {current} at a time.";
+                }
             };
             menu.Items.Add(item);
         }
         menu.PlacementTarget = QueueConcurrentButton; menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Top; // the chips sit in the status bar, so their menus open upwards
-        menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
         menu.IsOpen = true;
     }
 
@@ -417,63 +523,83 @@ public partial class MainWindow
             menu.Items.Add(item);
         }
         menu.PlacementTarget = WhenDoneButton; menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Top; // the chips sit in the status bar, so their menus open upwards
-        menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
         menu.IsOpen = true;
+    }
+
+    private string ActiveQueueId => _filter.StartsWith("Q:", StringComparison.Ordinal) ? _filter[2..] : DownloadManager.MainQueueId;
+
+    private void OpenScheduler_Click(object sender, RoutedEventArgs e)
+    {
+        if (_schedulerWindow is { IsLoaded: true }) { WindowActivation.BringToFront(_schedulerWindow); return; }
+        _schedulerWindow = new SchedulerWindow(_manager, ActiveQueueId) { Owner = this };
+        _schedulerWindow.Closed += (_, _) => _schedulerWindow = null;
+        _schedulerWindow.Show();
     }
 
     private async void StartQueue_Click(object sender, RoutedEventArgs e)
     {
-        int torrentStarted = 0;
-        if (_torrents.IsAvailable)
+        await ErrorHandler.GuardAsync("StartQueue", () =>
         {
-            var (tc, _, _) = await _torrents.ChangeAllAsync(true);
-            torrentStarted = tc;
-        }
-        int started = _manager.StartQueue();
-        Refresh();
-        int total = started + torrentStarted;
-        Notice.Text = total > 0 ? $"Queue started ({_manager.MaxConcurrentDownloads} downloading at a time)." : "Queue started.";
+            string qId = ActiveQueueId;
+            var q = _manager.Queues.FirstOrDefault(x => string.Equals(x.Id, qId, StringComparison.Ordinal));
+            int started = _manager.StartQueue(qId);
+            Refresh();
+            string name = q?.Name ?? "queue";
+            int conc = q?.MaxConcurrentDownloads ?? 1;
+            Notice.Text = started > 0 ? $"Started \"{name}\" ({conc} at a time)." : $"No waiting files in \"{name}\".";
+            return Task.CompletedTask;
+        }, msg => Notice.Text = msg);
     }
 
     private async void StopQueue_Click(object sender, RoutedEventArgs e)
     {
-        int torrentStopped = 0;
-        if (_torrents.IsAvailable)
+        await ErrorHandler.GuardAsync("StopQueue", () =>
         {
-            var (tc, _, _) = await _torrents.ChangeAllAsync(false);
-            torrentStopped = tc;
-        }
-        int stopped = _manager.StopQueue();
-        Refresh();
-        int total = stopped + torrentStopped;
-        Notice.Text = total > 0 ? $"Queue stopped ({total} paused)." : "Queue stopped.";
+            string qId = ActiveQueueId;
+            var q = _manager.Queues.FirstOrDefault(x => string.Equals(x.Id, qId, StringComparison.Ordinal));
+            int stopped = _manager.StopQueue(qId);
+            Refresh();
+            string name = q?.Name ?? "queue";
+            Notice.Text = stopped > 0 ? $"Stopped \"{name}\" ({stopped} paused)." : $"Stopped \"{name}\".";
+            return Task.CompletedTask;
+        }, msg => Notice.Text = msg);
     }
 
-    private void MoveUp_Click(object sender, RoutedEventArgs e)
+    private async void MoveUp_Click(object sender, RoutedEventArgs e)
     {
-        if (Selected is { } row && !row.IsTorrent && !row.IsComplete)
+        if (Selected is not { } row || row.IsComplete) return;
+        if (row.IsTorrent)
         {
-            if (_manager.MoveJob(row.Id, -1))
+            if (_torrents.IsAvailable) await PerformAsync(() => _torrents.MoveQueueAsync(row.TorrentId, -1), $"Moved \"{row.FileName}\" up in queue.");
+        }
+        else if (_filter.StartsWith("Q:", StringComparison.Ordinal) ? _manager.MoveJobInQueue(_filter[2..], row.Id, -1) : _manager.MoveJob(row.Id, -1))
+        {
+            ErrorHandler.Guard("MoveUp", () =>
             {
                 int oldIdx = Rows.IndexOf(row);
                 if (oldIdx > 0) Rows.Move(oldIdx, oldIdx - 1);
                 Refresh();
                 Notice.Text = $"Moved \"{row.FileName}\" up in queue.";
-            }
+            }, msg => Notice.Text = msg);
         }
     }
 
-    private void MoveDown_Click(object sender, RoutedEventArgs e)
+    private async void MoveDown_Click(object sender, RoutedEventArgs e)
     {
-        if (Selected is { } row && !row.IsTorrent && !row.IsComplete)
+        if (Selected is not { } row || row.IsComplete) return;
+        if (row.IsTorrent)
         {
-            if (_manager.MoveJob(row.Id, 1))
+            if (_torrents.IsAvailable) await PerformAsync(() => _torrents.MoveQueueAsync(row.TorrentId, 1), $"Moved \"{row.FileName}\" down in queue.");
+        }
+        else if (_filter.StartsWith("Q:", StringComparison.Ordinal) ? _manager.MoveJobInQueue(_filter[2..], row.Id, 1) : _manager.MoveJob(row.Id, 1))
+        {
+            ErrorHandler.Guard("MoveDown", () =>
             {
                 int oldIdx = Rows.IndexOf(row);
                 if (oldIdx < Rows.Count - 1) Rows.Move(oldIdx, oldIdx + 1);
                 Refresh();
                 Notice.Text = $"Moved \"{row.FileName}\" down in queue.";
-            }
+            }, msg => Notice.Text = msg);
         }
     }
 
@@ -537,20 +663,45 @@ public partial class MainWindow
         if (Selected is not { IsTorrent: true } row) return;
         bool next = !row.IsSequential;
         CtxSequential.IsChecked = next;
-        await _torrents.SetSequentialAsync(row.TorrentId, next);
-        Refresh();
+        await PerformAsync(() => _torrents.SetSequentialAsync(row.TorrentId, next), $"Sequential mode {(next ? "enabled" : "disabled")} for \"{row.FileName}\".");
+    }
+
+    private async void ContextForceStart_Click(object sender, RoutedEventArgs e)
+    {
+        if (Selected is not { IsTorrent: true } row) return;
+        await PerformAsync(() => _torrents.ForceStartAsync(row.TorrentId), $"Force-started \"{row.FileName}\".");
+    }
+
+    private async void ContextRecheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (Selected is not { IsTorrent: true } row) return;
+        await PerformAsync(() => _torrents.RecheckAsync(row.TorrentId), $"Rechecking pieces for \"{row.FileName}\"…");
+    }
+
+    private async void ContextMoveStorage_Click(object sender, RoutedEventArgs e)
+    {
+        if (Selected is not { IsTorrent: true } row) return;
+        var dlg = new OpenFolderDialog { Title = $"Choose new storage folder for \"{row.FileName}\"" };
+        if (!string.IsNullOrWhiteSpace(row.SavePath) && Directory.Exists(row.SavePath)) dlg.InitialDirectory = row.SavePath;
+        if (dlg.ShowDialog(this) != true) return;
+        await PerformAsync(() => _torrents.MoveStorageAsync(row.TorrentId, dlg.FolderName), $"Moved storage for \"{row.FileName}\".");
     }
 
     private async void Window_KeyDown(object sender, KeyEventArgs e)
     {
-        if (Keyboard.Modifiers == ModifierKeys.Alt && e.Key == Key.Up) { e.Handled = true; MoveUp_Click(this, new RoutedEventArgs()); }
-        else if (Keyboard.Modifiers == ModifierKeys.Alt && e.Key == Key.Down) { e.Handled = true; MoveDown_Click(this, new RoutedEventArgs()); }
-        else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.N) { e.Handled = true; await ShowAddAsync(); }
-        else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.F) { e.Handled = true; Search.Focus(); Search.SelectAll(); }
-        else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.V && Keyboard.FocusedElement is not TextBox) { e.Handled = true; Paste_Click(this, new RoutedEventArgs()); }
-        else if (e.Key == Key.F5) { e.Handled = true; Refresh(true); }
-        else if (e.Key == Key.Enter && DownloadList.IsKeyboardFocusWithin) { e.Handled = true; if (Selected is { IsComplete: true, IsTorrent: false }) Open_Click(this, new RoutedEventArgs()); else Progress_Click(this, new RoutedEventArgs()); }
-        else if (e.Key == Key.Delete && DownloadList.IsKeyboardFocusWithin) { e.Handled = true; Remove_Click(this, new RoutedEventArgs()); }
+        await ErrorHandler.GuardAsync("MainWindow.KeyDown", async () =>
+        {
+            var key = e.Key == Key.System ? e.SystemKey : e.Key;
+            if (Keyboard.Modifiers == ModifierKeys.Alt && key == Key.Up) { e.Handled = true; MoveUp_Click(this, new RoutedEventArgs()); }
+            else if (Keyboard.Modifiers == ModifierKeys.Alt && key == Key.Down) { e.Handled = true; MoveDown_Click(this, new RoutedEventArgs()); }
+            else if (Keyboard.Modifiers == ModifierKeys.Control && key == Key.N) { e.Handled = true; await ShowAddAsync(); }
+            else if (Keyboard.Modifiers == ModifierKeys.Control && key == Key.G) { e.Handled = true; LinkGrabber_Click(this, new RoutedEventArgs()); }
+            else if (Keyboard.Modifiers == ModifierKeys.Control && key == Key.F) { e.Handled = true; Search.Focus(); Search.SelectAll(); }
+            else if (Keyboard.Modifiers == ModifierKeys.Control && key == Key.V && Keyboard.FocusedElement is not TextBox) { e.Handled = true; Paste_Click(this, new RoutedEventArgs()); }
+            else if (key == Key.F5) { e.Handled = true; Refresh(true); }
+            else if (key == Key.Enter && DownloadList.IsKeyboardFocusWithin && FindVisualParent<GridViewColumnHeader>(e.OriginalSource as DependencyObject) is null) { e.Handled = true; if (Selected is { IsComplete: true }) Open_Click(this, new RoutedEventArgs()); else Progress_Click(this, new RoutedEventArgs()); }
+            else if (key == Key.Delete && DownloadList.IsKeyboardFocusWithin) { e.Handled = true; Remove_Click(this, new RoutedEventArgs()); }
+        }, msg => Notice.Text = msg);
     }
 
     private Point _dragStartPoint;
@@ -627,6 +778,31 @@ public partial class MainWindow
             return;
         }
 
+        if (_filter.StartsWith("Q:", StringComparison.Ordinal))
+        {
+            string queueId = _filter[2..];
+            var q = _manager.Queues.FirstOrDefault(x => string.Equals(x.Id, queueId, StringComparison.Ordinal));
+            if (q is not null)
+            {
+                int targetQIdx = -1;
+                for (int i = 0; i < q.JobIds.Count; i++)
+                {
+                    if (q.JobIds[i] == targetRow.Id) { targetQIdx = i; break; }
+                }
+                if (targetQIdx >= 0 && _manager.MoveJobInQueueTo(queueId, sourceRow.Id, targetQIdx))
+                {
+                    int sIdx = Rows.IndexOf(sourceRow);
+                    int tIdx = Rows.IndexOf(targetRow);
+                    if (sIdx >= 0 && tIdx >= 0 && sIdx != tIdx) Rows.Move(sIdx, tIdx);
+                    DownloadList.SelectedItem = sourceRow;
+                    DownloadList.ScrollIntoView(sourceRow);
+                    Refresh();
+                    Notice.Text = $"Moved \"{sourceRow.FileName}\" in {q.Name}.";
+                }
+            }
+            return;
+        }
+
         var allJobs = _manager.Jobs;
         int sourceJobIdx = -1, targetJobIdx = -1;
         for (int i = 0; i < allJobs.Count; i++)
@@ -668,10 +844,20 @@ public partial class MainWindow
         CtxOpen.IsEnabled = state.Open; CtxOpenWith.IsEnabled = state.OpenWith; CtxFolder.IsEnabled = state.OpenFolder;
         CtxCopyUrl.IsEnabled = state.CopyUrl; CtxCopyPath.IsEnabled = state.CopyPath; CtxMagnet.IsEnabled = state.CopyMagnet;
         CtxMove.IsEnabled = state.MoveRename; CtxProperties.IsEnabled = state.Properties; CtxDetails.IsEnabled = state.TorrentDetails;
-        CtxExtract.Visibility = Selected is { IsComplete: true } && ArchiveExtractor.IsZip(Selected.FilePath) ? Visibility.Visible : Visibility.Collapsed;
+        CtxExtract.Visibility = Selected is { IsComplete: true } && ArchiveExtractor.IsSupportedArchive(Selected.FilePath) ? Visibility.Visible : Visibility.Collapsed;
         CtxSequential.Visibility = Selected is { IsTorrent: true } ? Visibility.Visible : Visibility.Collapsed;
         CtxSequential.IsChecked = Selected is { IsTorrent: true, IsSequential: true };
+        bool torrentCtx = Selected is { IsTorrent: true } && _torrents.IsAvailable;
+        CtxForceStart.Visibility = CtxRecheck.Visibility = CtxMoveStorage.Visibility = torrentCtx ? Visibility.Visible : Visibility.Collapsed;
+        if (torrentCtx && Selected is { } tRow)
+        {
+            CtxForceStart.IsEnabled = !tRow.TorrentIsForceStarted && tRow.Status != "Checking" && !tRow.IsComplete;
+            CtxRecheck.IsEnabled = tRow.Status != "Checking";
+            CtxMoveStorage.IsEnabled = tRow.Status != "Checking";
+        }
         CtxResume.IsEnabled = state.Resume; CtxQueue.IsEnabled = state.Queue; CtxStop.IsEnabled = state.Stop; CtxRefreshUrl.IsEnabled = state.RefreshAddress; CtxRedownload.IsEnabled = state.Redownload;
+        PopulateContextQueueMenu(rows);
+        CtxOpenBrowser.IsEnabled = rows.Count == 1 && !rows[0].IsTorrent && Uri.TryCreate(rows[0].Url, UriKind.Absolute, out var selUri) && selUri.Scheme is ("http" or "https");
         CtxSendToTray.IsEnabled = rows.Any(r => r.Status == "Downloading" || r.CanPause);
         CtxSpeed.IsEnabled = state.SpeedLimit; CtxSchedule.IsEnabled = state.Schedule;
         CtxRemove.IsEnabled = state.Remove; CtxDelete.IsEnabled = state.DeleteFromDisk;
@@ -682,10 +868,10 @@ public partial class MainWindow
 
     private void ContextExtract_Click(object sender, RoutedEventArgs e)
     {
-        if (Selected is not { IsComplete: true } row || !ArchiveExtractor.IsZip(row.FilePath)) return;
+        if (Selected is not { IsComplete: true } row || !ArchiveExtractor.IsSupportedArchive(row.FilePath)) return;
         try
         {
-            string dest = ArchiveExtractor.ExtractZip(row.FilePath);
+            string dest = ArchiveExtractor.ExtractArchive(row.FilePath, passwords: _settings.GetArchivePasswords()).DestinationDirectory;
             Notice.Text = $"Extracted to: {dest}";
             DownloadFileActions.OpenFolder(dest);
         }
@@ -723,7 +909,11 @@ public partial class MainWindow
 
     private void ContextCopyMagnet_Click(object sender, RoutedEventArgs e)
     {
-        if (Selected is { IsTorrent: true } row) CopyToClipboard(row.Url, "Magnet link copied to clipboard.");
+        var torrentRows = SelectedRows.Where(r => r.IsTorrent && !string.IsNullOrEmpty(r.Url)).ToList();
+        if (torrentRows.Count == 0 && Selected is { IsTorrent: true } single) torrentRows.Add(single);
+        if (torrentRows.Count == 0) return;
+        if (torrentRows.Count == 1) CopyToClipboard(torrentRows[0].Url, "Magnet link copied to clipboard.");
+        else CopyToClipboard(string.Join(Environment.NewLine, torrentRows.Select(r => r.Url)), $"{torrentRows.Count} magnet links copied to clipboard.");
     }
 
     private void ContextDetails_Click(object sender, RoutedEventArgs e) { if (Selected is { IsTorrent: true } row) _torrents.ShowDetails(row); }
@@ -756,12 +946,52 @@ public partial class MainWindow
         foreach (var row in SelectedRows.Where(r => r.CanResume).ToArray()) await PerformAsync(() => ResumeRow(row), "Download resumed.");
     }
 
-    private async void ContextQueue_Click(object sender, RoutedEventArgs e)
+    private void PopulateContextQueueMenu(IReadOnlyList<DownloadRow> rows)
     {
-        var rows = SelectedRows.Where(r => r.CanResume).ToArray();
-        if (rows.Length == 0) return;
-        foreach (var row in rows) await PerformAsync(() => ResumeRow(row), "Added to queue.");
-        Notice.Text = rows.Length == 1 ? "Download added to queue." : $"{rows.Length} downloads added to queue.";
+        CtxQueue.Items.Clear();
+        var httpRows = rows.Where(r => !r.IsTorrent && !r.IsComplete).ToArray();
+        if (httpRows.Length == 0) return;
+
+        foreach (var q in _manager.Queues)
+        {
+            var targetQ = q;
+            var item = new System.Windows.Controls.MenuItem
+            {
+                Header = targetQ.Name,
+                IsCheckable = true,
+                IsChecked = httpRows.All(r => string.Equals(r.QueueId, targetQ.Id, StringComparison.Ordinal))
+            };
+            item.Click += (_, _) =>
+            {
+                ErrorHandler.Guard("MoveToQueue", () =>
+                {
+                    foreach (var row in httpRows) _manager.AssignToQueue(row.Id, targetQ.Id);
+                    Refresh();
+                    Notice.Text = httpRows.Length == 1
+                        ? $"Moved \"{httpRows[0].FileName}\" to {targetQ.Name}."
+                        : $"Moved {httpRows.Length} downloads to {targetQ.Name}.";
+                }, msg => Notice.Text = msg);
+            };
+            CtxQueue.Items.Add(item);
+        }
+
+        if (httpRows.Any(r => r.QueueId is not null))
+        {
+            CtxQueue.Items.Add(new System.Windows.Controls.Separator());
+            var remove = new System.Windows.Controls.MenuItem { Header = "Remove from queue" };
+            remove.Click += (_, _) =>
+            {
+                ErrorHandler.Guard("RemoveFromQueue", () =>
+                {
+                    foreach (var row in httpRows) _manager.AssignToQueue(row.Id, null);
+                    Refresh();
+                    Notice.Text = httpRows.Length == 1
+                        ? $"Removed \"{httpRows[0].FileName}\" from queue."
+                        : $"Removed {httpRows.Length} downloads from queue.";
+                }, msg => Notice.Text = msg);
+            };
+            CtxQueue.Items.Add(remove);
+        }
     }
 
     private async void ContextStop_Click(object sender, RoutedEventArgs e)
@@ -776,6 +1006,17 @@ public partial class MainWindow
             text => { try { NativeBridge.ValidateUrl(text); return null; } catch (FormatException ex) { return ex.Message; } }) { Owner = this };
         if (prompt.ShowDialog() != true) return;
         Perform(() => { _manager.UpdateUrl(row.Id, prompt.Value); _manager.Resume(row.Id); }, "Address updated; the download continues.");
+    }
+
+    private void ContextOpenBrowser_Click(object sender, RoutedEventArgs e)
+    {
+        if (Selected is not { IsTorrent: false } row || !Uri.TryCreate(row.Url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")) return;
+        try
+        {
+            Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+            Notice.Text = "Opened download URL in your browser. Complete sign-in/check there so the extension can capture the authorized link.";
+        }
+        catch { Notice.Text = "Could not open the browser automatically."; }
     }
 
     private void ContextRedownload_Click(object sender, RoutedEventArgs e)
@@ -821,11 +1062,32 @@ public partial class MainWindow
             {
                 if (e.Data.GetData(DataFormats.FileDrop) is string[] files && files.Length > 0)
                 {
+                    var containerUrls = new List<string>();
                     foreach (var f in files)
                     {
                         if (f.EndsWith(".torrent", StringComparison.OrdinalIgnoreCase))
                             await AddTorrentPathAsync(f);
+                        else if (f.EndsWith(".metalink", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".meta4", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var fi = new FileInfo(f);
+                            if (fi.Exists && fi.Length <= LinkGrabberService.MaxContainerBytes)
+                            {
+                                string xml = await File.ReadAllTextAsync(f);
+                                containerUrls.AddRange(LinkGrabberService.ParseMetalinkXml(xml).Select(x => x.Url));
+                            }
+                        }
+                        else if (f.EndsWith(".crawljob", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var fi = new FileInfo(f);
+                            if (fi.Exists && fi.Length <= LinkGrabberService.MaxContainerBytes)
+                            {
+                                string txt = await File.ReadAllTextAsync(f);
+                                containerUrls.AddRange(LinkGrabberService.ParseCrawljob(txt).Select(x => x.Url));
+                            }
+                        }
                     }
+                    if (containerUrls.Count > 0)
+                        ShowLinkGrabber(string.Join(Environment.NewLine, containerUrls.Distinct(StringComparer.OrdinalIgnoreCase)));
                 }
             }
             else if (e.Data.GetDataPresent(DataFormats.UnicodeText) || e.Data.GetDataPresent(DataFormats.Text))
@@ -836,12 +1098,14 @@ public partial class MainWindow
                     var lines = text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
                     if (lines.Length > 1)
                     {
-                        ShowBulkImport(text);
+                        if (_settings.AutoShowLinkGrabberOnBatch) ShowLinkGrabber(text);
+                        else ShowBulkImport(text);
                     }
                     else if (lines.Length == 1)
                     {
                         var single = lines[0];
-                        if (single.EndsWith(".torrent", StringComparison.OrdinalIgnoreCase))
+                        bool isWebUrl = single.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || single.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+                        if (!isWebUrl && single.EndsWith(".torrent", StringComparison.OrdinalIgnoreCase))
                             await AddTorrentPathAsync(single);
                         else
                             await ShowAddAsync(single);
@@ -849,9 +1113,6 @@ public partial class MainWindow
                 }
             }
         }
-        catch (Exception ex)
-        {
-            Notice.Text = "Could not process dropped item: " + ex.Message;
-        }
+        catch (Exception ex) { ErrorHandler.Record("MainWindow.WindowDrop", ex); Notice.Text = "Could not process dropped item: " + ex.Message; }
     }
 }

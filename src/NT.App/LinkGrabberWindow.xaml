@@ -1,0 +1,244 @@
+<Window Style="{StaticResource {x:Type Window}}" x:Class="NT.App.LinkGrabberWindow" Icon="Assets/NT.ico"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:NT.App"
+        Title="LinkGrabber" Width="1060" Height="660" MinWidth="700" MinHeight="500"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="True">
+  <Grid Margin="16">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+
+    <DockPanel Margin="0,0,0,10">
+      <WrapPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top">
+        <Button x:Name="PasteClipboardButton" Content="Paste _Clipboard" Click="PasteClipboard_Click" Margin="0,0,6,0" local:Ui.Icon="{StaticResource IconCopy}"/>
+        <Button x:Name="ImportContainerButton" Content="_Open .metalink / .crawljob…" Click="ImportContainer_Click" Margin="0,0,6,0" local:Ui.Icon="{StaticResource IconFolder}"/>
+        <Button x:Name="DeepScanButton" Content="Scan _Webpage" Click="DeepScan_Click" Margin="0,0,6,0" local:Ui.Icon="{StaticResource IconGlobe}" ToolTip="Fetch HTML of pasted page URL(s) and extract hoster, archive, and magnet links"/>
+        <Button x:Name="AnalyseButton" Content="_Analyse Links" Click="Analyse_Click" Style="{StaticResource PrimaryButton}" local:Ui.Icon="{StaticResource IconSearch}"/>
+      </WrapPanel>
+      <StackPanel Margin="0,0,12,0">
+        <TextBlock Text="LinkGrabber" Style="{StaticResource DialogHeading}"/>
+        <TextBlock Text="Paste hoster links, page URLs, magnets, or pattern ranges to inspect availability, group packages, pair mirrors, and queue downloads." Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+      </StackPanel>
+    </DockPanel>
+
+    <Border Grid.Row="1" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="{DynamicResource CardRadius}" Padding="10" Margin="0,0,0,10">
+      <Grid>
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <TextBox x:Name="InputBox" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Height="64" MinHeight="52"
+                 VerticalContentAlignment="Top" AutomationProperties.Name="Links input"
+                 ToolTip="One or more URLs, HTML links (Ctrl+V reads href URLs), magnet links, or pattern ranges such as https://example.com/part[01-05].rar"/>
+
+        <DockPanel Grid.Row="1" Margin="0,8,0,0">
+          <WrapPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+            <Button x:Name="SelectOnlineButton" Content="Select _Available" Click="SelectOnline_Click" Style="{StaticResource StripCommand}" MinHeight="28" ToolTip="Select all Online and Unchecked links (excluding Offline)"/>
+            <Button x:Name="ClearOfflineButton" Content="Clear O_ffline" Click="ClearOffline_Click" Style="{StaticResource StripCommand}" MinHeight="28"/>
+            <Button x:Name="CleanNamesButton" Content="Clean _Names" Click="CleanNames_Click" Style="{StaticResource StripCommand}" MinHeight="28" ToolTip="Normalize underscores and noisy separators in filenames and packages"/>
+          </WrapPanel>
+          <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+            <ProgressBar x:Name="ProbeBar" Width="110" Height="5" IsIndeterminate="True" Visibility="Collapsed" Margin="0,0,10,0"/>
+            <TextBlock x:Name="StatusBanner" Style="{StaticResource Muted}" Text="Ready" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"/>
+          </StackPanel>
+        </DockPanel>
+
+        <WrapPanel Grid.Row="2" Margin="0,8,0,0" Orientation="Horizontal" VerticalAlignment="Center">
+          <TextBox x:Name="FilterBox" Width="190" MinHeight="28" Padding="8,4" Margin="0,0,8,0"
+                   TextChanged="Filter_Changed" AutomationProperties.Name="Quick filter"
+                   ToolTip="Filter entries by file name, package, host, or URL"/>
+          <ComboBox x:Name="TypeFilterCombo" Width="120" MinHeight="28" Margin="0,0,8,0" SelectionChanged="Filter_Changed" AutomationProperties.Name="Filter by file type">
+            <ComboBoxItem Content="All types" Tag="all" IsSelected="True"/>
+            <ComboBoxItem Content="Archives" Tag="Compressed"/>
+            <ComboBoxItem Content="Video" Tag="Video"/>
+            <ComboBoxItem Content="Audio" Tag="Music"/>
+            <ComboBoxItem Content="Programs" Tag="Programs"/>
+            <ComboBoxItem Content="Documents" Tag="Documents"/>
+            <ComboBoxItem Content="Torrents" Tag="Torrent"/>
+          </ComboBox>
+          <ComboBox x:Name="StatusFilterCombo" Width="135" MinHeight="28" Margin="0,0,8,0" SelectionChanged="Filter_Changed" AutomationProperties.Name="Filter by availability">
+            <ComboBoxItem Content="All statuses" Tag="all" IsSelected="True"/>
+            <ComboBoxItem Content="Online" Tag="online"/>
+            <ComboBoxItem Content="Unchecked" Tag="unchecked"/>
+            <ComboBoxItem Content="Cooldown / Debrid" Tag="debrid"/>
+            <ComboBoxItem Content="Offline" Tag="offline"/>
+            <ComboBoxItem Content="In Queue" Tag="duplicate"/>
+          </ComboBox>
+          <ComboBox x:Name="HostFilterCombo" Width="135" MinHeight="28" Margin="0,0,8,0" SelectionChanged="Filter_Changed" AutomationProperties.Name="Filter by host"/>
+          <TextBlock x:Name="WarningBanner" Foreground="{DynamicResource WarningBrush}" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Visibility="Collapsed"/>
+        </WrapPanel>
+      </Grid>
+    </Border>
+
+    <ListView x:Name="EntryList" Grid.Row="2" Background="{DynamicResource SurfaceBrush}" Foreground="{DynamicResource InkBrush}"
+              BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+              ScrollViewer.HorizontalScrollBarVisibility="Auto" KeyDown="EntryList_KeyDown" AutomationProperties.Name="Grabbed links">
+      <ListView.ContextMenu>
+        <ContextMenu>
+          <MenuItem Header="Check selected" Click="CtxCheckSelected_Click"/>
+          <MenuItem Header="Uncheck selected" Click="CtxUncheckSelected_Click"/>
+          <MenuItem Header="Invert all checks" Click="CtxInvertChecks_Click"/>
+          <MenuItem Header="Select all from same host" Click="CtxSelectSameHost_Click"/>
+          <Separator/>
+          <MenuItem Header="Re-check availability" Click="CtxReprobeSelected_Click" local:Ui.Icon="{StaticResource IconRefresh}"/>
+          <MenuItem Header="Open selected in browser" Click="CtxOpenSelectedBrowser_Click" local:Ui.Icon="{StaticResource IconExternal}"/>
+          <MenuItem Header="Copy URL(s)" Click="CtxCopyUrls_Click" local:Ui.Icon="{StaticResource IconCopy}"/>
+          <Separator/>
+          <MenuItem Header="Rename _file…" Click="CtxRenameFile_Click"/>
+          <MenuItem Header="Rename _package…" Click="CtxRenamePackage_Click"/>
+          <MenuItem Header="Remove selected" Click="CtxRemoveSelected_Click" local:Ui.Icon="{StaticResource IconTrash}"/>
+        </ContextMenu>
+      </ListView.ContextMenu>
+      <ListView.Resources>
+        <Style TargetType="ListViewItem">
+          <Setter Property="Foreground" Value="{DynamicResource InkBrush}"/>
+          <Setter Property="Background" Value="Transparent"/>
+          <Setter Property="Padding" Value="4,3"/>
+          <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+          <Setter Property="OverridesDefaultStyle" Value="True"/>
+          <Setter Property="Template">
+            <Setter.Value>
+              <ControlTemplate TargetType="ListViewItem">
+                <Border x:Name="RowBorder" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource BorderBrush}">
+                  <GridViewRowPresenter VerticalAlignment="Center"/>
+                </Border>
+                <ControlTemplate.Triggers>
+                  <Trigger Property="IsMouseOver" Value="True">
+                    <Setter TargetName="RowBorder" Property="Background" Value="{DynamicResource SurfaceHoverBrush}"/>
+                  </Trigger>
+                  <Trigger Property="IsSelected" Value="True">
+                    <Setter TargetName="RowBorder" Property="Background" Value="{DynamicResource AccentSoftBrush}"/>
+                  </Trigger>
+                </ControlTemplate.Triggers>
+              </ControlTemplate>
+            </Setter.Value>
+          </Setter>
+        </Style>
+        <Style TargetType="GridViewColumnHeader">
+          <Setter Property="Background" Value="{DynamicResource SidebarBrush}"/>
+          <Setter Property="Foreground" Value="{DynamicResource InkBrush}"/>
+          <Setter Property="Padding" Value="8,6"/>
+        </Style>
+      </ListView.Resources>
+      <ListView.GroupStyle>
+        <GroupStyle>
+          <GroupStyle.HeaderTemplate>
+            <DataTemplate>
+              <Border Background="{DynamicResource SidebarBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="10,6" ToolTip="{Binding Name.PackageName}">
+                <DockPanel LastChildFill="True">
+                  <CheckBox DockPanel.Dock="Left" IsChecked="{Binding Name.AllSelected, Mode=OneWay}" Click="GroupCheck_Click" Tag="{Binding Name}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                  <TextBlock DockPanel.Dock="Right" Text="{Binding Name.Summary}" Style="{StaticResource Muted}" VerticalAlignment="Center" Margin="12,0,0,0"/>
+                  <Grid VerticalAlignment="Center">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="Auto"/>
+                      <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Path Data="{StaticResource IconPackage}" Stroke="{DynamicResource AccentBrush}" StrokeThickness="1.4" Width="15" Height="15" Margin="0,0,7,0" VerticalAlignment="Center"/>
+                    <TextBlock Grid.Column="1" Text="{Binding Name.PackageName}" FontWeight="SemiBold" Foreground="{DynamicResource InkBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                  </Grid>
+                </DockPanel>
+              </Border>
+            </DataTemplate>
+          </GroupStyle.HeaderTemplate>
+        </GroupStyle>
+      </ListView.GroupStyle>
+      <ListView.View>
+        <GridView>
+          <GridViewColumn x:Name="CheckCol" Header="✓" Width="38">
+            <GridViewColumn.CellTemplate>
+              <DataTemplate>
+                <CheckBox IsChecked="{Binding Selected, Mode=TwoWay}" Click="RowSelection_Changed" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              </DataTemplate>
+            </GridViewColumn.CellTemplate>
+          </GridViewColumn>
+          <GridViewColumn x:Name="FileNameCol" Header="File name" Width="320">
+            <GridViewColumn.CellTemplate>
+              <DataTemplate>
+                <TextBlock Text="{Binding FileName}" TextTrimming="CharacterEllipsis" ToolTip="{Binding ToolTipText}"/>
+              </DataTemplate>
+            </GridViewColumn.CellTemplate>
+          </GridViewColumn>
+          <GridViewColumn x:Name="TypeCol" Header="Type" Width="80" DisplayMemberBinding="{Binding FileTypeText}"/>
+          <GridViewColumn x:Name="SizeCol" Header="Size" Width="90">
+            <GridViewColumn.CellTemplate>
+              <DataTemplate>
+                <TextBlock Text="{Binding SizeText}" TextAlignment="Right" Foreground="{Binding SizeBrush}" TextTrimming="CharacterEllipsis" ToolTip="{Binding SizeText}"/>
+              </DataTemplate>
+            </GridViewColumn.CellTemplate>
+          </GridViewColumn>
+          <GridViewColumn x:Name="HostCol" Header="Host / Mirrors" Width="145">
+            <GridViewColumn.CellTemplate>
+              <DataTemplate>
+                <TextBlock Text="{Binding ProviderText}" TextTrimming="CharacterEllipsis" ToolTip="{Binding ToolTipText}"/>
+              </DataTemplate>
+            </GridViewColumn.CellTemplate>
+          </GridViewColumn>
+          <GridViewColumn x:Name="AvailabilityCol" Header="Availability" Width="118">
+            <GridViewColumn.CellTemplate>
+              <DataTemplate>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" ToolTip="{Binding AvailabilityToolTip}">
+                  <TextBlock Text="{Binding StatusGlyph}" Foreground="{Binding StatusBrush}" FontWeight="Bold" Margin="0,0,5,0" VerticalAlignment="Center"/>
+                  <TextBlock Text="{Binding StatusText}" Foreground="{Binding StatusBrush}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                </StackPanel>
+              </DataTemplate>
+            </GridViewColumn.CellTemplate>
+          </GridViewColumn>
+          <GridViewColumn x:Name="PackageCol" Header="Package" Width="210">
+            <GridViewColumn.CellTemplate>
+              <DataTemplate>
+                <TextBlock Text="{Binding PackageName}" TextTrimming="CharacterEllipsis" ToolTip="{Binding PackageName}"/>
+              </DataTemplate>
+            </GridViewColumn.CellTemplate>
+          </GridViewColumn>
+        </GridView>
+      </ListView.View>
+    </ListView>
+
+    <Border Grid.Row="3" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="{DynamicResource CardRadius}" Padding="10" Margin="0,10,0,0">
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="180"/>
+        </Grid.ColumnDefinitions>
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <Label Content="Save _folder" Target="{Binding ElementName=DestinationBox}" Padding="0,0,0,4" Foreground="{DynamicResource InkBrush}"/>
+        <Grid Grid.Row="1" Margin="0,0,12,0">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+          </Grid.ColumnDefinitions>
+          <TextBox x:Name="DestinationBox" MinHeight="32" Padding="8,5" AutomationProperties.Name="Save folder"/>
+          <Button Grid.Column="1" Content="Bro_wse…" Click="Browse_Click" MinHeight="32" Margin="6,0,0,0" local:Ui.Icon="{StaticResource IconFolder}"/>
+        </Grid>
+        <Label Grid.Column="2" Content="Archive _password (optional)" Target="{Binding ElementName=ArchivePasswordBox}" Padding="0,0,0,4" Foreground="{DynamicResource InkBrush}"/>
+        <PasswordBox x:Name="ArchivePasswordBox" Grid.Column="2" Grid.Row="1" MinHeight="32" VerticalContentAlignment="Center" AutomationProperties.Name="Archive password"/>
+        <WrapPanel Grid.Row="2" Grid.ColumnSpan="3" Orientation="Horizontal" Margin="0,8,0,0">
+          <CheckBox x:Name="SubfolderByPackageCheck" Content="Create _subfolder per package" IsChecked="True" Margin="0,0,18,0"/>
+          <CheckBox x:Name="AutoExtractCheck" Content="_Auto-extract archives when finished" Margin="0,0,18,0"/>
+          <CheckBox x:Name="SavePasswordCheck" Content="Remember password securely (DPAPI)"/>
+        </WrapPanel>
+      </Grid>
+    </Border>
+
+    <DockPanel Grid.Row="4" Margin="0,10,0,0">
+      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+        <Button x:Name="CancelButton" Content="_Close" IsCancel="True" Click="Close_Click" MinWidth="84" Margin="0,0,8,0"/>
+        <ComboBox x:Name="QueueCombo" Width="180" Margin="0,0,8,0" ToolTip="Target queue for Add to Queue" AutomationProperties.Name="Target download queue"/>
+        <Button x:Name="AddPausedButton" Content="Add to _Queue" Click="AddPaused_Click" MinWidth="112" Margin="0,0,8,0" local:Ui.Icon="{StaticResource IconQueueStart}"/>
+        <Button x:Name="StartSelectedButton" Content="_Start Selected Downloads" Click="StartSelected_Click" Style="{StaticResource PrimaryButton}" local:Ui.Icon="{StaticResource IconDownload}"/>
+      </StackPanel>
+      <TextBlock x:Name="QueueDupHint" Style="{StaticResource Muted}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+    </DockPanel>
+  </Grid>
+</Window>

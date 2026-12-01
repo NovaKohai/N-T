@@ -1,0 +1,47 @@
+<Window Style="{StaticResource {x:Type Window}}" x:Class="NT.App.ExtensionGuideWindow" Icon="Assets/NT.ico"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:NT.App"
+        Title="Browser Extension Setup Guide" Width="560" Height="480" MinWidth="480" MinHeight="420"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
+  <Grid Margin="20">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+
+    <StackPanel Margin="0,0,0,12">
+      <TextBlock Text="Add N&amp;T to Your Browser" Style="{StaticResource DialogHeading}"/>
+      <TextBlock Text="Follow these quick steps to load the N&amp;T extension in Chrome, Edge, Brave, or Firefox." Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+    </StackPanel>
+
+    <Border Grid.Row="1" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="{DynamicResource CardRadius}" Padding="16">
+      <StackPanel>
+        <TextBlock x:Name="StepBadge" Text="Step 1 of 4" Foreground="{DynamicResource AccentBrush}" FontWeight="SemiBold" FontSize="12" Margin="0,0,0,6"/>
+        <TextBlock x:Name="StepTitle" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource InkBrush}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+        <TextBlock x:Name="StepBody" FontSize="13" Foreground="{DynamicResource InkBrush}" TextWrapping="Wrap" LineHeight="20"/>
+      </StackPanel>
+    </Border>
+
+    <Grid Grid.Row="2" Margin="0,12,0,0">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="Auto"/>
+      </Grid.ColumnDefinitions>
+      <TextBox x:Name="PathBox" IsReadOnly="True" MinHeight="32" Padding="8,5" AutomationProperties.Name="Extension folder path"/>
+      <Button x:Name="CopyPathButton" Grid.Column="1" Content="_Copy Path" Click="CopyPath_Click" MinHeight="32" Margin="8,0,0,0" local:Ui.Icon="{StaticResource IconCopy}"/>
+    </Grid>
+
+    <DockPanel Grid.Row="3" Margin="0,14,0,0">
+      <StackPanel DockPanel.Dock="Left" Orientation="Horizontal">
+        <Button x:Name="BackButton" Content="← _Back" Click="Back_Click" MinWidth="84" Margin="0,0,8,0"/>
+        <Button x:Name="NextButton" Content="_Next →" Click="Next_Click" Style="{StaticResource PrimaryButton}" MinWidth="96"/>
+      </StackPanel>
+      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">
+        <Button x:Name="CloseButton" Content="_Close" IsCancel="True" Click="Close_Click" MinWidth="80"/>
+      </StackPanel>
+    </DockPanel>
+  </Grid>
+</Window>

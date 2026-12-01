@@ -22,6 +22,8 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _timer;
     private string _filter = "All";
     private bool _ready;
+    private bool _syncingQueueNav;
+    private SchedulerWindow? _schedulerWindow;
     private bool _adding;
     private bool _closed;
     private readonly Action _saveSettings;
@@ -42,6 +44,7 @@ public partial class MainWindow : Window
     private readonly TaskbarIcon? _trayIcon;
     private readonly ClipboardMonitor _clipboardMonitor;
     private MenuItem? _trayClipboardItem;
+    private string? _pendingClipboardBatch;
 
     /// <summary>Capture dialogs and progress windows, each an independent window; also listed in the tray menu so a minimised one can be restored.</summary>
     public TrayWindowList TrayWindows { get; } = new();
@@ -103,7 +106,7 @@ public partial class MainWindow : Window
         }
         Hide(MainMenu.Items);
         AddTorrentButton.Visibility = Visibility.Collapsed;
-        CtxMagnet.Visibility = CtxDetails.Visibility = Visibility.Collapsed;
+        CtxMagnet.Visibility = CtxDetails.Visibility = CtxForceStart.Visibility = CtxRecheck.Visibility = CtxMoveStorage.Visibility = Visibility.Collapsed;
     }
 
     public MainWindow(DownloadManager manager, AppSettings settings) : this(manager, settings, () => settings.Save(App.StateDirectory)) { }
@@ -136,19 +139,23 @@ public partial class MainWindow : Window
         PreviewKeyDown += Window_KeyDown;
         _clipboardMonitor = new ClipboardMonitor(this) { IsEnabled = _settings.EnableClipboardMonitoring };
         _clipboardMonitor.DownloadableLinkDetected += OnClipboardLinkDetected;
+        _clipboardMonitor.IsMultiLinkEnabled = () => _settings.EnableMultiLinkClipboardGrabber;
+        _clipboardMonitor.MultipleLinksDetected += OnClipboardMultipleLinksDetected;
         MenuClipboardMonitor.IsChecked = _settings.EnableClipboardMonitoring;
         UpdateGlobalSpeedButton();
         UpdateQueueConcurrentButton();
         UpdateWhenDoneButton();
         Refresh();
         _manager.Changed += ManagerChanged;
-        Closed += (_, _) => { _closed = true; _timer.Stop(); _manager.Changed -= ManagerChanged; _completion.Dispose(); _completionWindow?.Close(); _trayIcon?.Dispose(); _clipboardMonitor.Dispose(); _miniWidget?.Close(); };
+        _manager.QueueCompleted += OnQueueCompleted;
+        Closed += (_, _) => { _closed = true; _timer.Stop(); _manager.Changed -= ManagerChanged; _manager.QueueCompleted -= OnQueueCompleted; _schedulerWindow?.Close(); _completion.Dispose(); _completionWindow?.Close(); _trayIcon?.Dispose(); _clipboardMonitor.Dispose(); _miniWidget?.Close(); };
         SyncMiniWidget();
         if (_enableTray)
         {
+            using var iconStream = System.Windows.Application.GetResourceStream(new Uri("pack://application:,,,/Assets/NT.ico"))!.Stream;
             _trayIcon = new TaskbarIcon
             {
-                Icon = new System.Drawing.Icon(System.Windows.Application.GetResourceStream(new Uri("pack://application:,,,/Assets/NT.ico"))!.Stream),
+                Icon = new System.Drawing.Icon(iconStream),
                 ToolTipText = "N&T"
             };
             _trayIcon.TrayMouseDoubleClick += (_, _) => RestoreFromTray();
@@ -222,7 +229,7 @@ public partial class MainWindow : Window
         if (_enforcingSeedLimit || !_torrents.IsAvailable) return;
         _enforcingSeedLimit = true;
         try { if (await _torrents.EnforceSeedLimitAsync() > 0 && !_closed) Notice.Text = "Stopped seeding: share ratio limit reached."; }
-        catch (Exception) { }
+        catch (Exception ex) { ErrorHandler.Record("EnforceSeedLimit", ex); }
         finally { _enforcingSeedLimit = false; }
     }
 
@@ -236,6 +243,24 @@ public partial class MainWindow : Window
             if (FinishActions.LastError is { } error) Notice.Text = error;
         }
         finally { _finishing = false; }
+    }
+
+    private void OnQueueCompleted(string queueId)
+    {
+        if (_closed) return;
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (_closed) return;
+            var q = _manager.Queues.FirstOrDefault(x => string.Equals(x.Id, queueId, StringComparison.Ordinal));
+            if (q is null) return;
+            Notice.Text = $"Queue \"{q.Name}\" finished.";
+            if (Enum.TryParse<CompletionActionKind>(q.CompletionActionName, out var action) && action != CompletionActionKind.None)
+            {
+                FinishActions.RunFor(action, q.CompletionForce);
+                if (FinishActions.LastError is { } err) Notice.Text = err;
+            }
+            Refresh();
+        }));
     }
 
     private void ManagerChanged()
@@ -273,16 +298,21 @@ public partial class MainWindow : Window
                 ShowDownloadCompleteToast(job);
             }
         }
-        if (_settings.AutoExtractZip && ArchiveExtractor.IsZip(job.FilePath))
+        if (_settings.AutoExtractZip && ArchiveExtractor.IsSupportedArchive(job.FilePath) && ArchiveExtractor.AreAllVolumesPresent(job.FilePath))
         {
+            var pwList = _settings.GetArchivePasswords().ToList();
             _ = Task.Run(() =>
             {
                 try
                 {
-                    string dest = ArchiveExtractor.ExtractZip(job.FilePath);
+                    string dest = ArchiveExtractor.ExtractArchive(job.FilePath, passwords: pwList).DestinationDirectory;
                     Dispatcher.BeginInvoke(() => Notice.Text = $"Extracted: {dest}");
                 }
-                catch (Exception) { }
+                catch (Exception ex)
+                {
+                    ErrorHandler.Record("AutoExtractZip", ex, job.FileName);
+                    Dispatcher.BeginInvoke(() => Notice.Text = $"Auto-extract skipped for \"{job.FileName}\": {ErrorHandler.FriendlyMessage(ex)}");
+                }
             });
         }
         ShowCompletionWindow(job);
@@ -307,6 +337,8 @@ public partial class MainWindow : Window
     public static bool FilterMatches(string filter, DownloadRow row)
     {
         bool downloading = row.Status is "Downloading" or "Connecting" or "Checking";
+        if (filter.StartsWith("Q:", StringComparison.Ordinal))
+            return !row.IsTorrent && string.Equals(row.QueueId, filter[2..], StringComparison.Ordinal);
         if (filter.StartsWith("T:", StringComparison.Ordinal))
             return row.IsTorrent && filter switch
             {
@@ -318,6 +350,77 @@ public partial class MainWindow : Window
             };
         if (row.IsTorrent) return false;
         return filter == "All" || (filter == "Downloading" ? downloading : row.Status.Equals(filter, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private void SyncQueueNavigationItems(IReadOnlyList<DownloadQueueSnapshot> queues)
+    {
+        int headerIdx = Navigation.Items.IndexOf(QueuesHeader);
+        if (headerIdx < 0) return;
+
+        int endIdx = Navigation.Items.IndexOf(TorrentsHeader);
+        if (endIdx < 0) endIdx = Navigation.Items.Count;
+
+        var existing = new List<ListBoxItem>();
+        for (int i = headerIdx + 1; i < endIdx; i++)
+        {
+            if (Navigation.Items[i] is ListBoxItem item) existing.Add(item);
+        }
+
+        bool sameShape = existing.Count == queues.Count;
+        if (sameShape)
+        {
+            for (int i = 0; i < queues.Count; i++)
+            {
+                if (!Equals(existing[i].Tag, "Q:" + queues[i].Id)) { sameShape = false; break; }
+            }
+        }
+
+        if (sameShape)
+        {
+            for (int i = 0; i < queues.Count; i++)
+            {
+                var q = queues[i];
+                var item = existing[i];
+                if (item.Content is DockPanel { Children.Count: >= 2 } dp && dp.Children[1] is TextBlock title && title.Text != q.Name)
+                    title.Text = q.Name;
+                Ui.SetIcon(item, TryFindResource(q.IsRunning ? "IconQueueStart" : "IconLayers") as Geometry);
+                item.SetResourceReference(Ui.IconBrushProperty, q.IsRunning ? "AccentBrush" : "MutedBrush");
+            }
+        }
+        else
+        {
+            string? selectedTag = (Navigation.SelectedItem as ListBoxItem)?.Tag as string;
+            _syncingQueueNav = true;
+            try
+            {
+                for (int i = endIdx - 1; i > headerIdx; i--) Navigation.Items.RemoveAt(i);
+                int insertAt = headerIdx + 1;
+                foreach (var q in queues)
+                {
+                    var countBlock = new TextBlock { Style = (Style)FindResource("NavCount") };
+                    DockPanel.SetDock(countBlock, Dock.Right);
+                    var titleBlock = new TextBlock { Text = q.Name, TextTrimming = TextTrimming.CharacterEllipsis };
+                    var panel = new DockPanel();
+                    panel.Children.Add(countBlock);
+                    panel.Children.Add(titleBlock);
+                    var item = new ListBoxItem { Tag = "Q:" + q.Id, Content = panel };
+                    Ui.SetIcon(item, TryFindResource(q.IsRunning ? "IconQueueStart" : "IconLayers") as Geometry);
+                    item.SetResourceReference(Ui.IconBrushProperty, q.IsRunning ? "AccentBrush" : "MutedBrush");
+                    Navigation.Items.Insert(insertAt++, item);
+                    if (Equals(item.Tag, selectedTag)) Navigation.SelectedItem = item;
+                }
+                if (Navigation.SelectedItem is null && selectedTag is not null && selectedTag.StartsWith("Q:", StringComparison.Ordinal))
+                {
+                    Navigation.SelectedIndex = 0;
+                    _filter = "All";
+                    Heading.Text = "All downloads";
+                }
+            }
+            finally
+            {
+                _syncingQueueNav = false;
+            }
+        }
     }
 
     private bool Matches(object value)
@@ -374,8 +477,30 @@ public partial class MainWindow : Window
                 }
             }
             _torrents.SyncRows(Rows, _rowLookup, ref filterChanged, ref sortChanged);
+            var queuesSnapshot = _manager.Queues;
+            SyncQueueNavigationItems(queuesSnapshot);
             if (_torrents.IsAvailable) _ = EnforceSeedLimitAsync();
             var view = CollectionViewSource.GetDefaultView(Rows);
+            if (_filter.StartsWith("Q:", StringComparison.Ordinal) &&
+                queuesSnapshot.FirstOrDefault(q => string.Equals(q.Id, _filter[2..], StringComparison.Ordinal)) is { } activeQ)
+            {
+                if (view.SortDescriptions.Count == 0)
+                {
+                    int insertPos = 0;
+                    foreach (var qJobId in activeQ.JobIds)
+                    {
+                        if (!_rowLookup.TryGetValue(qJobId, out var qRow)) continue;
+                        int curIdx = Rows.IndexOf(qRow);
+                        if (curIdx >= 0 && curIdx != insertPos)
+                        {
+                            Rows.Move(curIdx, insertPos);
+                            sortChanged = true;
+                        }
+                        insertPos++;
+                    }
+                }
+                Heading.Text = $"{activeQ.Name} ({(activeQ.IsRunning ? "Running" : "Stopped")})";
+            }
             if (filterChanged || (sortChanged && view.SortDescriptions.Count > 0)) view.Refresh();
             _completion.Observe(snapshot);
             queueFinished |= ObserveFinish(snapshot);
@@ -402,7 +527,7 @@ public partial class MainWindow : Window
                 EmptyState.Visibility = Visibility.Collapsed;
             }
             EmptyHeading.Text = Rows.Count == 0 ? "No downloads" : "No matching downloads";
-            EmptyBody.Text = Rows.Count == 0 ? "Add a URL, import a list, or drop files here." : "Try a different filter or search term.";
+            EmptyBody.Text = Rows.Count == 0 ? "Paste a link, drop a file here, or import a list to begin." : "Try a different filter or search term.";
             if (EmptyActionsPanel != null)
                 EmptyActionsPanel.Visibility = Rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
@@ -511,7 +636,7 @@ public partial class MainWindow : Window
                         var drive = new DriveInfo(root);
                         if (drive.IsReady)
                         {
-                            DiskSpaceLabel.Text = $"Free on {drive.Name.TrimEnd('\\')}: {DownloadRow.FormatBytes(drive.AvailableFreeSpace)}";
+                            DiskSpaceLabel.Text = $"Free on {drive.Name.TrimEnd('\\', ':')}: {DownloadRow.FormatBytes(drive.AvailableFreeSpace)}";
                         }
                     }
                 }
@@ -524,7 +649,11 @@ public partial class MainWindow : Window
             var targetInterval = TimeSpan.FromMilliseconds(hasActiveTransfers ? 500 : 1500);
             if (_timer.Interval != targetInterval) _timer.Interval = targetInterval;
         }
-        catch (Exception) { Notice.Text = "The queue could not be refreshed. Try again shortly."; }
+        catch (Exception ex)
+        {
+            ErrorHandler.Record("MainWindow.Refresh", ex);
+            Notice.Text = "The queue could not be refreshed. Try again shortly.";
+        }
     }
 
     private GridViewColumn? _nameColumn;
@@ -545,7 +674,7 @@ public partial class MainWindow : Window
     {
         foreach (var item in Navigation.Items.OfType<ListBoxItem>())
         {
-            if (item.Tag is not string tag || tag == "header" || item.Content is not DockPanel { Children.Count: > 0 } panel || panel.Children[0] is not TextBlock badge) continue;
+            if (item.Tag is not string tag || tag is "header" or "qheader" || item.Content is not DockPanel { Children.Count: > 0 } panel || panel.Children[0] is not TextBlock badge) continue;
             int count = 0;
             for (int i = 0; i < Rows.Count; i++) if (FilterMatches(tag, Rows[i])) count++;
             string text = count == 0 ? "" : count.ToString(System.Globalization.CultureInfo.CurrentCulture);
@@ -566,8 +695,8 @@ public partial class MainWindow : Window
         FolderButton.IsEnabled = row is not null;
         RemoveButton.IsEnabled = row is not null;
         ScheduleButton.IsEnabled = SpeedButton.IsEnabled = row is not null && !row.IsComplete && !row.IsTorrent;
-        CtxMoveUp.IsEnabled = row is not null && !row.IsTorrent && !row.IsComplete;
-        CtxMoveDown.IsEnabled = row is not null && !row.IsTorrent && !row.IsComplete;
+        CtxMoveUp.IsEnabled = row is not null && !row.IsComplete && (!row.IsTorrent || _torrents.IsAvailable);
+        CtxMoveDown.IsEnabled = row is not null && !row.IsComplete && (!row.IsTorrent || _torrents.IsAvailable);
         MoveUpDetailBtn.IsEnabled = CtxMoveUp.IsEnabled;
         MoveDownDetailBtn.IsEnabled = CtxMoveDown.IsEnabled;
         MoveUpDetailBtn.Visibility = MoveDownDetailBtn.Visibility = row is not null && !row.IsTorrent && !row.IsComplete ? Visibility.Visible : Visibility.Collapsed;
@@ -610,9 +739,27 @@ public partial class MainWindow : Window
 
     private void FilterChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (!_ready) return;
+        if (!_ready || _syncingQueueNav) return;
         _filter = (Navigation.SelectedItem as ListBoxItem)?.Tag as string ?? "All";
-        Heading.Text = _filter switch { "All" => "All downloads", "T:All" => "All torrents", var f when f.StartsWith("T:") => "Torrents · " + f[2..], _ => _filter };
+        if (_filter.StartsWith("Q:", StringComparison.Ordinal))
+        {
+            var view = CollectionViewSource.GetDefaultView(Rows);
+            if (view.SortDescriptions.Count > 0)
+            {
+                view.SortDescriptions.Clear();
+                if (DownloadList.View is GridView gv)
+                    foreach (var column in gv.Columns)
+                        if (column.Header is GridViewColumnHeader other)
+                            other.Content = other.Content?.ToString()!.Replace(" ↑", "").Replace(" ↓", "");
+            }
+            var q = _manager.Queues.FirstOrDefault(x => string.Equals(x.Id, _filter[2..], StringComparison.Ordinal));
+            Heading.Text = q is not null ? $"{q.Name} ({(q.IsRunning ? "Running" : "Stopped")})" : "Queue";
+        }
+        else
+        {
+            Heading.Text = _filter switch { "All" => "All downloads", "T:All" => "All torrents", var f when f.StartsWith("T:") => "Torrents · " + f[2..], _ => _filter };
+        }
+        UpdateQueueConcurrentButton();
         Refresh(true);
     }
 

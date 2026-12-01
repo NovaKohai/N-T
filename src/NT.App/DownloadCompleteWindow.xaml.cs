@@ -58,7 +58,7 @@ public partial class DownloadCompleteWindow : Window
     {
         bool present = stillPresent();
         bool exists = present && File.Exists(job.FilePath);
-        bool isZip = exists && ArchiveExtractor.IsZip(job.FilePath);
+        bool isZip = exists && ArchiveExtractor.IsSupportedArchive(job.FilePath);
         OpenButton.IsEnabled = OpenWithButton.IsEnabled = ChecksumButton.IsEnabled = exists;
         ExtractButton.Visibility = isZip ? Visibility.Visible : Visibility.Collapsed;
         ExtractButton.IsEnabled = isZip;
@@ -102,10 +102,11 @@ public partial class DownloadCompleteWindow : Window
     }
     private void Extract_Click(object sender, RoutedEventArgs e)
     {
-        if (!GuardOpen() || !ArchiveExtractor.IsZip(job.FilePath)) return;
+        if (!GuardOpen() || !ArchiveExtractor.IsSupportedArchive(job.FilePath)) return;
         Act(() =>
         {
-            string dest = ArchiveExtractor.ExtractZip(job.FilePath);
+            var pwds = App.Current is App a ? a.Settings.GetArchivePasswords() : [];
+            string dest = ArchiveExtractor.ExtractArchive(job.FilePath, passwords: pwds).DestinationDirectory;
             Notice.Text = $"Extracted to: {dest}";
             DownloadFileActions.OpenFolder(dest);
         });

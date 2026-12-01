@@ -106,12 +106,21 @@ public sealed class UpdateInstaller
         {
             using var client = UpdateChecker.CreateClient(handlerFactory(), proxy(), TimeSpan.FromMinutes(30), version);
             string sumsText;
-            using (var response = await client.GetAsync(release.Checksums.Url, cancellationToken).ConfigureAwait(false))
+            using (var response = await client.GetAsync(release.Checksums.Url, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false))
             {
                 if (!response.IsSuccessStatusCode) throw new UpdateException($"SHA256SUMS.txt could not be downloaded (status {(int)response.StatusCode}).");
-                sumsText = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                if (response.Content.Headers.ContentLength > 1_000_000) throw new UpdateException("SHA256SUMS.txt is not valid.");
+                await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+                using var mem = new MemoryStream();
+                var chunk = new byte[16384];
+                int n;
+                while ((n = await stream.ReadAsync(chunk, cancellationToken).ConfigureAwait(false)) > 0)
+                {
+                    if (mem.Length + n > 1_000_000) throw new UpdateException("SHA256SUMS.txt is not valid.");
+                    mem.Write(chunk, 0, n);
+                }
+                sumsText = System.Text.Encoding.UTF8.GetString(mem.ToArray());
             }
-            if (sumsText.Length > 1_000_000) throw new UpdateException("SHA256SUMS.txt is not valid.");
             if (!ParseChecksums(sumsText).TryGetValue(name, out var expected)) throw new UpdateException($"SHA256SUMS.txt has no entry for {name}. The update was not installed.");
 
             using (var response = await client.GetAsync(release.Installer.Url, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false))

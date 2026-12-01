@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -128,25 +128,25 @@ internal static partial class ReleaseTests
     private static void SettingsAndSound(string root)
     {
         // new installs
-        Check(new AppSettings().PlayCompletionSound && AppSettings.CurrentSchema == 4 && new AppSettings().SettingsSchema == 4, "Completion sound defaults to ON for new installs (schema 4)");
+        Check(new AppSettings().PlayCompletionSound && AppSettings.CurrentSchema == 5 && new AppSettings().SettingsSchema == 5, "Completion sound defaults to ON for new installs (schema 5)");
         var dir = Path.Combine(root, "settings"); Directory.CreateDirectory(dir);
         Check(AppSettings.Load(dir).PlayCompletionSound, "No settings file -> sound on");
         // existing users: schema 2 file with the old default 'false' is switched once
         File.WriteAllText(Path.Combine(dir, "settings.json"), "{\"SettingsSchema\":2,\"PlayCompletionSound\":false,\"Theme\":\"Dark\"}");
         var migrated = AppSettings.Load(dir);
-        Check(migrated.PlayCompletionSound && migrated.SettingsSchema == 4 && migrated.Theme == "Dark", "Existing schema-2 settings: sound switched on once, other values kept");
+        Check(migrated.PlayCompletionSound && migrated.SettingsSchema == 5 && migrated.Theme == "Dark", "Existing schema-2 settings: sound switched on once, other values kept");
         File.WriteAllText(Path.Combine(dir, "settings.json"), "{\"PlayCompletionSound\":false}");
         Check(AppSettings.Load(dir).PlayCompletionSound, "Existing file without any marker: sound on");
         // afterwards the user's choice is respected
         migrated.PlayCompletionSound = false; migrated.Save(dir);
         var again = AppSettings.Load(dir);
-        Check(!again.PlayCompletionSound && again.SettingsSchema == 4, "After the migration a saved 'off' is respected");
+        Check(!again.PlayCompletionSound && again.SettingsSchema == 5, "After the migration a saved 'off' is respected");
         again.PlayCompletionSound = true; again.Save(dir); Check(AppSettings.Load(dir).PlayCompletionSound, "A saved 'on' stays on");
         // 1.3.1: "open the download window when a download finishes" (schema 4)
         Check(new AppSettings().ShowProgressOnCompletion, "Open-window-on-completion defaults to ON for new installs");
         File.WriteAllText(Path.Combine(dir, "settings.json"), "{\"SettingsSchema\":3,\"ShowProgressOnCompletion\":false,\"Theme\":\"Dark\"}");
         var windowMigrated = AppSettings.Load(dir);
-        Check(windowMigrated.ShowProgressOnCompletion && windowMigrated.SettingsSchema == 4 && windowMigrated.Theme == "Dark", "Existing schema-3 settings get 'open the download window' switched on once, other values kept");
+        Check(windowMigrated.ShowProgressOnCompletion && windowMigrated.SettingsSchema == 5 && windowMigrated.Theme == "Dark", "Existing schema-3 settings get 'open the download window' switched on once, other values kept");
         File.WriteAllText(Path.Combine(dir, "settings.json"), "{\"Theme\":\"Light\"}");
         Check(AppSettings.Load(dir).ShowProgressOnCompletion, "An old settings file without the option gets it on");
         windowMigrated.ShowProgressOnCompletion = false; windowMigrated.Save(dir);
@@ -466,6 +466,11 @@ internal static partial class ReleaseTests
         string KeyOf(Trigger trigger) => ((DynamicResourceExtension)trigger.Setters.OfType<Setter>().First(s => s.Property == Border.BackgroundProperty).Value).ResourceKey.ToString()!;
         var hover = template.Triggers.OfType<Trigger>().First(x => x.Property == UIElement.IsMouseOverProperty); var press = template.Triggers.OfType<Trigger>().First(x => x.Property == System.Windows.Controls.Primitives.ButtonBase.IsPressedProperty);
         Check(KeyOf(hover) == "SurfaceHoverBrush" && KeyOf(press) == "AccentSoftBrush" && Contrast(Brush("InkBrush"), Brush("SurfaceHoverBrush")) >= 4.5 && Contrast(Brush("InkBrush"), Brush("AccentSoftBrush")) >= 4.5, t + "column header hover/pressed: themed backgrounds, text contrast >= 4.5:1 (no bright system hover)");
+        var rowStyle = (Style)app.FindResource(typeof(ListViewItem));
+        var rowTemplate = (ControlTemplate)rowStyle.Setters.OfType<Setter>().First(s => s.Property == Control.TemplateProperty).Value;
+        var rowHover = rowTemplate.Triggers.OfType<Trigger>().First(x => x.Property == UIElement.IsMouseOverProperty);
+        var rowSel = rowTemplate.Triggers.OfType<Trigger>().First(x => x.Property == ListBoxItem.IsSelectedProperty);
+        Check(KeyOf(rowHover) == "SurfaceHoverBrush" && KeyOf(rowSel) == "AccentSoftBrush" && Contrast(Brush("InkBrush"), Brush("AccentSoftBrush")) >= 4.5, t + "list view item selection/hover: themed brushes with >= 4.5:1 contrast");
 
         ScrollBarTests(app, t, dark, root);
     }
@@ -484,7 +489,10 @@ internal static partial class ReleaseTests
         var panel = new StackPanel { Orientation = Orientation.Horizontal, Background = new SolidColorBrush(track) };
         foreach (FrameworkElement e in new FrameworkElement[] { list, listView, data, scroll, text }) panel.Children.Add(e);
         var win = new Window { Width = 1100, Height = 300, ShowInTaskbar = false, Content = panel, WindowStartupLocation = WindowStartupLocation.Manual, Left = 20, Top = 20 };
-        win.Show(); Pump(150);
+        win.Show(); listView.SelectedIndex = 0; Pump(150);
+        var lvItem = (ListViewItem)listView.ItemContainerGenerator.ContainerFromIndex(0);
+        var lvRow = lvItem?.Template?.FindName("RowBorder", lvItem) as Border;
+        Check(lvRow?.Background is SolidColorBrush lvBg && Near(lvBg.Color, Brush("AccentSoftBrush"), 2), t + "ListView selected row uses themed AccentSoftBrush (not Aero highlight)");
         foreach (var (name, element) in new (string, DependencyObject)[] { ("ListBox", list), ("ListView", listView), ("DataGrid", data), ("ScrollViewer", scroll), ("TextBox", text) })
         {
             var bars = Visual<ScrollBar>(element).Where(b => b.Orientation == Orientation.Vertical && b.Visibility == Visibility.Visible).ToList();
@@ -522,6 +530,10 @@ internal static partial class ReleaseTests
         var cases = new List<(string Name, Func<Window> Make)>
         {
             ("Options", () => new SettingsWindow(new AppSettings { DownloadDirectory = Path.Combine(root, "layout") }, Path.Combine(root, "layout-state"))),
+            ("LinkGrabber", () => new LinkGrabberWindow(manager, null, new AppSettings { DownloadDirectory = root })),
+            ("Create torrent", () => new TorrentCreateWindow()),
+            ("Torrent RSS", () => new TorrentRssWindow(new NT.Torrent.TorrentRssService(Path.Combine(root, "rss-layout.json")))),
+            ("Torrent details", () => new TorrentDetailsWindow(new TorrentController(Path.Combine(root, "tc-layout"), new AppSettings { DownloadDirectory = root }), "non-existent")),
             ("Add download", () => new AddDownloadWindow("https://example.org/file.zip")),
             ("Add torrent", () => new TorrentAddWindow(new AppSettings { DownloadDirectory = root }, "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567", null, (_, _, _) => Task.FromResult(meta))),
             ("Properties", () => new PropertiesWindow(new DownloadRow(job))),
@@ -530,6 +542,8 @@ internal static partial class ReleaseTests
             ("Completion", () => new DownloadCompleteWindow(job, new AppSettings(), () => { })),
             ("Capture dialog", () => new DownloadOptionsDialog("https://example.org/dir/file.zip", "file.zip", "", "", root)),
             ("Update", () => new UpdateWindow(ReleaseInfoFor("1.3.1"), new UpdateController(new AppSettings(), () => { }, "1.3.0", () => throw new InvalidOperationException(), new UpdateInstaller(Path.Combine(root, "u"), "1.3.0")))),
+            ("Extension guide", () => new ExtensionGuideWindow()),
+            ("Feedback", () => new FeedbackWindow()),
         };
         foreach (double scale in new[] { 1.0, 1.25, 1.5 })
         {

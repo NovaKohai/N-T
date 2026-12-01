@@ -48,6 +48,8 @@ internal static partial class ManageTests
             Check(t.Wait(3000) && t.Result, "Queue: dialog accepted");
             job = Sync(CaptureCommit.AddAsync(m, d))!;
             Check(Path.GetDirectoryName(job.FilePath) == queued && job.FileName == "a (1).zip", "Add to queue: chosen folder used, existing file gets a unique name for the new one");
+            Check(job.QueueId == DownloadManager.MainQueueId && job.Status == "Paused", "Add to queue: held waiting in stopped Main download queue until started");
+            m.StartQueue(DownloadManager.MainQueueId);
             WaitDone(job.Id);
             Check(File.ReadAllText(Path.Combine(queued, "a.zip")) == "precious" && File.ReadAllBytes(job.FilePath).SequenceEqual(server.Payload), "Add to queue: existing file untouched, new copy byte-identical");
 

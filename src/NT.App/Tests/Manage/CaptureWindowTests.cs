@@ -141,6 +141,15 @@ internal static partial class ManageTests
             Check(Field<TextBox>(failing, "NameInput").Text == "file" && Field<TextBlock>(failing, "DetectedInfo").Text.Contains("Could not check"), "Unreachable link: address-derived name stays and the user is told");
             Call(failing, "Start_Click");
             Check(ft.Wait(3000) && failing.Request is { FileName: "file", AutoName: true }, "An unconfirmed address-derived name stays open for the engine to settle at download start");
+
+            var guarded = Capture(m, root, "https://any-site.example/api/download/models/3491567?fileId=3401206", probe: _ => Task.FromResult<NameProbeResult?>(
+                new NameProbeResult("https://any-site.example/api/download/models/3491567", null, "text/html", null, Array.Empty<byte>(), 403, SuggestedName: "Awesome Model Release")));
+            opened.Add(guarded);
+            var gt = CaptureFlow.ShowAsync(guarded, list, false);
+            PumpUntil(() => guarded.ProbeTask.IsCompleted, "guarded probe");
+            Check(Field<TextBox>(guarded, "NameInput").Text == "Awesome Model Release", "Guarded numeric URL adopts SuggestedName instead of 3491567");
+            Call(guarded, "Start_Click");
+            Check(gt.Wait(3000) && guarded.Request is { FileName: "Awesome Model Release", AutoName: true }, "Suggested non-2xx name stays AutoName=true so download start still upgrades to server Content-Disposition");
         }
         finally
         {

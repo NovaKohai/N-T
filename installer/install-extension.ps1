@@ -1,5 +1,5 @@
-# N&T browser extension setup: allows the user to pick which browser(s) to configure,
-# opens the extension page for the selected browser, and copies the folder path for 1-click loading.
+﻿# N&T browser extension setup: interactive 4-step guided tour for adding the extension
+# to Chromium (Chrome / Edge / Brave) or Mozilla Firefox during install or update.
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
@@ -10,19 +10,22 @@ $unpacked = if (Test-Path "$baseDir\extension\unpacked") { "$baseDir\extension\u
             elseif (Test-Path "$baseDir\unpacked") { "$baseDir\unpacked" }
             else { "$baseDir\extension" }
 
+$ffUnpacked = if (Test-Path "$baseDir\extension\firefox\manifest.json") { "$baseDir\extension\firefox" }
+              elseif (Test-Path "$baseDir\..\dist\firefox\manifest.json") { [IO.Path]::GetFullPath("$baseDir\..\dist\firefox") }
+              else { $null }
+
 $crx = if (Test-Path "$baseDir\extension\NeoDM.crx") { "$baseDir\extension\NeoDM.crx" }
        elseif (Test-Path "$baseDir\..\dist\NeoDM.crx") { [IO.Path]::GetFullPath("$baseDir\..\dist\NeoDM.crx") }
        else { $null }
 
-$iconPath = if (Test-Path "$baseDir\Assets\NDM.ico") { "$baseDir\Assets\NDM.ico" }
-            elseif (Test-Path "$baseDir\..\src\NDM.App\Assets\NDM.ico") { [IO.Path]::GetFullPath("$baseDir\..\src\NDM.App\Assets\NDM.ico") }
+$iconPath = if (Test-Path "$baseDir\Assets\NT.ico") { "$baseDir\Assets\NT.ico" }
+            elseif (Test-Path "$baseDir\..\src\NT.App\Assets\NT.ico") { [IO.Path]::GetFullPath("$baseDir\..\src\NT.App\Assets\NT.ico") }
             else { $null }
 
-# Browser catalog: detect installed Chromium browsers
 $browserCatalog = @(
-  @{ Id = 'chrome'; Name = 'Google Chrome'; Exe = 'chrome.exe'; Url = 'chrome://extensions' },
-  @{ Id = 'edge';   Name = 'Microsoft Edge'; Exe = 'msedge.exe'; Url = 'edge://extensions' },
-  @{ Id = 'brave';  Name = 'Brave Browser';  Exe = 'brave.exe';  Url = 'brave://extensions' },
+  @{ Id = 'chrome';  Name = 'Google Chrome';   Exe = 'chrome.exe';  Url = 'chrome://extensions' },
+  @{ Id = 'edge';    Name = 'Microsoft Edge';  Exe = 'msedge.exe';  Url = 'edge://extensions' },
+  @{ Id = 'brave';   Name = 'Brave Browser';   Exe = 'brave.exe';   Url = 'brave://extensions' },
   @{ Id = 'firefox'; Name = 'Mozilla Firefox'; Exe = 'firefox.exe'; Url = 'about:debugging#/runtime/this-firefox' }
 )
 
@@ -36,14 +39,13 @@ foreach ($b in $browserCatalog) {
   }
 }
 
-# If no browser was detected in registry, fallback to standard path detection
 if ($detected.Count -eq 0) {
   $fallbacks = @(
-    @{ Id = 'chrome'; Path = "$env:ProgramFiles\Google\Chrome\Application\chrome.exe" },
-    @{ Id = 'chrome86'; Path = "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe"; Target = 'chrome' },
-    @{ Id = 'edge'; Path = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe" },
-    @{ Id = 'brave'; Path = "$env:ProgramFiles\BraveSoftware\Brave-Browser\Application\brave.exe" },
-    @{ Id = 'firefox'; Path = "$env:ProgramFiles\Mozilla Firefox\firefox.exe" },
+    @{ Id = 'chrome';    Path = "$env:ProgramFiles\Google\Chrome\Application\chrome.exe" },
+    @{ Id = 'chrome86';  Path = "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe"; Target = 'chrome' },
+    @{ Id = 'edge';      Path = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe" },
+    @{ Id = 'brave';     Path = "$env:ProgramFiles\BraveSoftware\Brave-Browser\Application\brave.exe" },
+    @{ Id = 'firefox';   Path = "$env:ProgramFiles\Mozilla Firefox\firefox.exe" },
     @{ Id = 'firefox86'; Path = "${env:ProgramFiles(x86)}\Mozilla Firefox\firefox.exe"; Target = 'firefox' }
   )
   foreach ($fb in $fallbacks) {
@@ -58,10 +60,10 @@ if ($detected.Count -eq 0) {
   }
 }
 
-# Build Form
+# Build Wizard Form
 $form = New-Object System.Windows.Forms.Form
-$form.Text = "N&T - Browser Extension Setup"
-$form.Size = New-Object System.Drawing.Size(490, 400)
+$form.Text = "N&T - Browser Extension Guided Tour"
+$form.Size = New-Object System.Drawing.Size(540, 460)
 $form.StartPosition = "CenterScreen"
 $form.FormBorderStyle = "FixedDialog"
 $form.MaximizeBox = $false
@@ -70,18 +72,30 @@ $form.BackColor = [System.Drawing.Color]::White
 
 if ($iconPath -and (Test-Path -LiteralPath $iconPath)) {
   try { $form.Icon = New-Object System.Drawing.Icon($iconPath) } catch {}
+} elseif (Test-Path -LiteralPath "$baseDir\NT.exe") {
+  try { $form.Icon = [System.Drawing.Icon]::ExtractAssociatedIcon("$baseDir\NT.exe") } catch {}
 }
 
 # Header Banner
 $headerPanel = New-Object System.Windows.Forms.Panel
 $headerPanel.Dock = "Top"
-$headerPanel.Height = 72
-$headerPanel.BackColor = [System.Drawing.Color]::FromArgb(17, 24, 39) # Dark slate 900
+$headerPanel.Height = 76
+$headerPanel.BackColor = [System.Drawing.Color]::FromArgb(17, 24, 39)
 $form.Controls.Add($headerPanel)
+
+$stepBadge = New-Object System.Windows.Forms.Label
+$stepBadge.UseMnemonic = $false
+$stepBadge.Text = "Step 1 of 4"
+$stepBadge.Font = New-Object System.Drawing.Font("Segoe UI", 8.5, [System.Drawing.FontStyle]::Bold)
+$stepBadge.ForeColor = [System.Drawing.Color]::FromArgb(94, 234, 212)
+$stepBadge.Location = New-Object System.Drawing.Point(430, 14)
+$stepBadge.Size = New-Object System.Drawing.Size(85, 20)
+$stepBadge.TextAlign = [System.Drawing.ContentAlignment]::MiddleRight
+$headerPanel.Controls.Add($stepBadge)
 
 $titleLabel = New-Object System.Windows.Forms.Label
 $titleLabel.UseMnemonic = $false
-$titleLabel.Text = "N&T Browser Extension"
+$titleLabel.Text = "N&T Browser Extension Setup"
 $titleLabel.Font = New-Object System.Drawing.Font("Segoe UI", 13, [System.Drawing.FontStyle]::Bold)
 $titleLabel.ForeColor = [System.Drawing.Color]::White
 $titleLabel.Location = New-Object System.Drawing.Point(18, 12)
@@ -90,124 +104,292 @@ $headerPanel.Controls.Add($titleLabel)
 
 $subtitleLabel = New-Object System.Windows.Forms.Label
 $subtitleLabel.UseMnemonic = $false
-$subtitleLabel.Text = "Choose which browser(s) you want to use with N&T:"
+$subtitleLabel.Text = "Choose which browser(s) you want to set up with N&T:"
 $subtitleLabel.Font = New-Object System.Drawing.Font("Segoe UI", 9.5)
-$subtitleLabel.ForeColor = [System.Drawing.Color]::FromArgb(209, 213, 219) # Slate 300
-$subtitleLabel.Location = New-Object System.Drawing.Point(19, 40)
-$subtitleLabel.AutoSize = $true
+$subtitleLabel.ForeColor = [System.Drawing.Color]::FromArgb(209, 213, 219)
+$subtitleLabel.Location = New-Object System.Drawing.Point(19, 42)
+$subtitleLabel.Size = New-Object System.Drawing.Size(485, 22)
 $headerPanel.Controls.Add($subtitleLabel)
 
-# Main Body Panel
-$bodyPanel = New-Object System.Windows.Forms.Panel
-$bodyPanel.Location = New-Object System.Drawing.Point(20, 84)
-$bodyPanel.Size = New-Object System.Drawing.Size(435, 210)
-$form.Controls.Add($bodyPanel)
+# Content Container
+$contentPanel = New-Object System.Windows.Forms.Panel
+$contentPanel.Location = New-Object System.Drawing.Point(20, 88)
+$contentPanel.Size = New-Object System.Drawing.Size(485, 265)
+$form.Controls.Add($contentPanel)
+
+# --- Page 1: Browser Selection ---
+$page1 = New-Object System.Windows.Forms.Panel
+$page1.Dock = "Fill"
+$contentPanel.Controls.Add($page1)
 
 $infoLabel = New-Object System.Windows.Forms.Label
-$infoLabel.Text = "Select your browser(s) below. The extension management page will open, and the folder path will be copied to your clipboard so you can easily click 'Load unpacked' and paste."
+$infoLabel.UseMnemonic = $false
+$infoLabel.Text = "Select your browser(s) below. Clicking 'Next' will open the extensions page in your browser and copy the extension folder path to your clipboard."
 $infoLabel.Font = New-Object System.Drawing.Font("Segoe UI", 9)
 $infoLabel.ForeColor = [System.Drawing.Color]::FromArgb(75, 85, 99)
 $infoLabel.Location = New-Object System.Drawing.Point(0, 4)
-$infoLabel.Size = New-Object System.Drawing.Size(430, 44)
-$bodyPanel.Controls.Add($infoLabel)
+$infoLabel.Size = New-Object System.Drawing.Size(480, 42)
+$page1.Controls.Add($infoLabel)
 
 $checkBoxes = @()
-$yPos = 52
-
-# Render checkboxes for all browsers (installed ones enabled and checked by default)
+$yPos = 54
 foreach ($b in $browserCatalog) {
   $isInstalled = ($detected | Where-Object { $_.Id -eq $b.Id }).Count -gt 0
   $cb = New-Object System.Windows.Forms.CheckBox
+  $cb.UseMnemonic = $false
   $cb.Text = if ($isInstalled) { "$($b.Name)  (Installed)" } else { "$($b.Name)  (Not detected)" }
   $cb.Font = New-Object System.Drawing.Font("Segoe UI", 9.5)
   $cb.Location = New-Object System.Drawing.Point(10, $yPos)
-  $cb.Size = New-Object System.Drawing.Size(390, 26)
+  $cb.Size = New-Object System.Drawing.Size(440, 26)
   $cb.Checked = $isInstalled -and ($b.Id -eq 'chrome' -or $detected.Count -eq 1)
   $cb.Enabled = $isInstalled
   $cb.Tag = $b
-  $bodyPanel.Controls.Add($cb)
+  $page1.Controls.Add($cb)
   $checkBoxes += $cb
-  $yPos += 30
+  $yPos += 32
 }
 
-# If none was checked by default (e.g. Chrome not installed), check the first installed one
 if (($checkBoxes | Where-Object { $_.Checked }).Count -eq 0) {
   $first = $checkBoxes | Where-Object { $_.Enabled } | Select-Object -First 1
   if ($first) { $first.Checked = $true }
 }
 
-# Extra Options
 $cbClipboard = New-Object System.Windows.Forms.CheckBox
-$cbClipboard.Text = "Copy unpacked extension folder path to clipboard"
+$cbClipboard.UseMnemonic = $false
+$cbClipboard.Text = "Copy extension folder path to clipboard automatically"
 $cbClipboard.Font = New-Object System.Drawing.Font("Segoe UI", 9)
 $cbClipboard.ForeColor = [System.Drawing.Color]::FromArgb(55, 65, 81)
-$cbClipboard.Location = [System.Drawing.Point]::new(10, ($yPos + 8))
-$cbClipboard.Size = New-Object System.Drawing.Size(390, 22)
+$cbClipboard.Location = [System.Drawing.Point]::new(10, ($yPos + 10))
+$cbClipboard.Size = New-Object System.Drawing.Size(440, 24)
 $cbClipboard.Checked = $true
-$bodyPanel.Controls.Add($cbClipboard)
+$page1.Controls.Add($cbClipboard)
 
-# Bottom Actions
+# --- Pages 2-4: Reusable Guided Tour Panel ---
+$tourPage = New-Object System.Windows.Forms.Panel
+$tourPage.Dock = "Fill"
+$tourPage.Visible = $false
+$contentPanel.Controls.Add($tourPage)
+
+$tourCard = New-Object System.Windows.Forms.Panel
+$tourCard.Location = New-Object System.Drawing.Point(0, 6)
+$tourCard.Size = New-Object System.Drawing.Size(485, 175)
+$tourCard.BackColor = [System.Drawing.Color]::FromArgb(248, 250, 252)
+$tourCard.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+$tourPage.Controls.Add($tourCard)
+
+$tourHeading = New-Object System.Windows.Forms.Label
+$tourHeading.UseMnemonic = $false
+$tourHeading.Font = New-Object System.Drawing.Font("Segoe UI", 11, [System.Drawing.FontStyle]::Bold)
+$tourHeading.ForeColor = [System.Drawing.Color]::FromArgb(15, 23, 42)
+$tourHeading.Location = New-Object System.Drawing.Point(16, 14)
+$tourHeading.Size = New-Object System.Drawing.Size(450, 26)
+$tourCard.Controls.Add($tourHeading)
+
+$tourBody = New-Object System.Windows.Forms.Label
+$tourBody.UseMnemonic = $false
+$tourBody.Font = New-Object System.Drawing.Font("Segoe UI", 9.5)
+$tourBody.ForeColor = [System.Drawing.Color]::FromArgb(51, 65, 85)
+$tourBody.Location = New-Object System.Drawing.Point(16, 46)
+$tourBody.Size = New-Object System.Drawing.Size(450, 118)
+$tourCard.Controls.Add($tourBody)
+
+$pathLabel = New-Object System.Windows.Forms.Label
+$pathLabel.UseMnemonic = $false
+$pathLabel.Text = "Extension path:"
+$pathLabel.Font = New-Object System.Drawing.Font("Segoe UI", 8.5, [System.Drawing.FontStyle]::Bold)
+$pathLabel.ForeColor = [System.Drawing.Color]::FromArgb(71, 85, 105)
+$pathLabel.Location = New-Object System.Drawing.Point(0, 192)
+$pathLabel.AutoSize = $true
+$tourPage.Controls.Add($pathLabel)
+
+$pathBox = New-Object System.Windows.Forms.TextBox
+$pathBox.ReadOnly = $true
+$pathBox.Font = New-Object System.Drawing.Font("Consolas", 8.5)
+$pathBox.Location = New-Object System.Drawing.Point(0, 212)
+$pathBox.Size = New-Object System.Drawing.Size(375, 24)
+$pathBox.Text = $unpacked
+$tourPage.Controls.Add($pathBox)
+
+$btnCopyPath = New-Object System.Windows.Forms.Button
+$btnCopyPath.UseMnemonic = $false
+$btnCopyPath.Text = "Copy Path"
+$btnCopyPath.Font = New-Object System.Drawing.Font("Segoe UI", 8.5)
+$btnCopyPath.Location = New-Object System.Drawing.Point(383, 211)
+$btnCopyPath.Size = New-Object System.Drawing.Size(100, 26)
+$btnCopyPath.Add_Click({
+  try {
+    [System.Windows.Forms.Clipboard]::SetText($pathBox.Text)
+    $btnCopyPath.Text = "Copied!"
+  } catch {}
+})
+$tourPage.Controls.Add($btnCopyPath)
+
+# Bottom Navigation Bar
 $btnPanel = New-Object System.Windows.Forms.Panel
 $btnPanel.Dock = "Bottom"
-$btnPanel.Height = 55
+$btnPanel.Height = 56
 $btnPanel.BackColor = [System.Drawing.Color]::FromArgb(249, 250, 251)
 $form.Controls.Add($btnPanel)
 
-$btnContinue = New-Object System.Windows.Forms.Button
-$btnContinue.UseMnemonic = $false
-$btnContinue.Text = "Open Selected & Setup"
-$btnContinue.Font = New-Object System.Drawing.Font("Segoe UI", 9.5, [System.Drawing.FontStyle]::Bold)
-$btnContinue.Size = New-Object System.Drawing.Size(185, 34)
-$btnContinue.Location = New-Object System.Drawing.Point(180, 10)
-$btnContinue.BackColor = [System.Drawing.Color]::FromArgb(16, 185, 129) # Emerald 500
-$btnContinue.ForeColor = [System.Drawing.Color]::White
-$btnContinue.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
-$btnContinue.FlatAppearance.BorderSize = 0
-$btnContinue.DialogResult = [System.Windows.Forms.DialogResult]::OK
-$btnPanel.Controls.Add($btnContinue)
+$btnBack = New-Object System.Windows.Forms.Button
+$btnBack.UseMnemonic = $false
+$btnBack.Text = "← Back"
+$btnBack.Font = New-Object System.Drawing.Font("Segoe UI", 9)
+$btnBack.Size = New-Object System.Drawing.Size(86, 34)
+$btnBack.Location = New-Object System.Drawing.Point(20, 11)
+$btnBack.Visible = $false
+$btnPanel.Controls.Add($btnBack)
+
+$btnNext = New-Object System.Windows.Forms.Button
+$btnNext.UseMnemonic = $false
+$btnNext.Text = "Next →"
+$btnNext.Font = New-Object System.Drawing.Font("Segoe UI", 9.5, [System.Drawing.FontStyle]::Bold)
+$btnNext.Size = New-Object System.Drawing.Size(130, 34)
+$btnNext.Location = New-Object System.Drawing.Point(300, 11)
+$btnNext.BackColor = [System.Drawing.Color]::FromArgb(15, 118, 110)
+$btnNext.ForeColor = [System.Drawing.Color]::White
+$btnNext.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
+$btnNext.FlatAppearance.BorderSize = 0
+$btnPanel.Controls.Add($btnNext)
 
 $btnCancel = New-Object System.Windows.Forms.Button
-$btnCancel.Text = "Cancel"
+$btnCancel.UseMnemonic = $false
+$btnCancel.Text = "Skip"
 $btnCancel.Font = New-Object System.Drawing.Font("Segoe UI", 9)
-$btnCancel.Size = New-Object System.Drawing.Size(80, 34)
-$btnCancel.Location = New-Object System.Drawing.Point(375, 10)
+$btnCancel.Size = New-Object System.Drawing.Size(78, 34)
+$btnCancel.Location = New-Object System.Drawing.Point(438, 11)
 $btnCancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
 $btnPanel.Controls.Add($btnCancel)
 
-$form.AcceptButton = $btnContinue
+$form.AcceptButton = $btnNext
 $form.CancelButton = $btnCancel
 
-$result = $form.ShowDialog()
+$script:currentStep = 1
+$script:browsersOpened = $false
 
-if ($result -eq [System.Windows.Forms.DialogResult]::OK) {
-  # 1. Copy path to clipboard
-  if ($cbClipboard.Checked -and (Test-Path -LiteralPath $unpacked)) {
-    try { [System.Windows.Forms.Clipboard]::SetText($unpacked) } catch {}
-  }
+function Update-WizardStep {
+  $selectedBrowsers = @($checkBoxes | Where-Object { $_.Checked } | ForEach-Object { $_.Tag })
+  $hasChromium = ($selectedBrowsers | Where-Object { $_.Id -ne 'firefox' }).Count -gt 0
+  $hasFirefox = ($selectedBrowsers | Where-Object { $_.Id -eq 'firefox' }).Count -gt 0
+  $ffTarget = if ($ffUnpacked) { "$ffUnpacked\manifest.json" } else { "dist\firefox\manifest.json" }
 
-  # 2. Open explorer to the unpacked folder
-  if (Test-Path -LiteralPath $unpacked) {
-    Start-Process explorer.exe "`"$unpacked`""
+  if ($hasFirefox -and -not $hasChromium) {
+    $pathBox.Text = $ffTarget
+  } else {
+    $pathBox.Text = $unpacked
   }
-  if ($crx -and (Test-Path -LiteralPath $crx)) {
-    Start-Process explorer.exe "/select,`"$crx`""
-  }
+  $btnCopyPath.Text = "Copy Path"
+  $stepBadge.Text = "Step $($script:currentStep) of 4"
 
-  # 3. Open chosen browsers
-  $selectedBrowsers = $checkBoxes | Where-Object { $_.Checked } | ForEach-Object { $_.Tag }
-  foreach ($b in $selectedBrowsers) {
-    if ($b.Path -and (Test-Path -LiteralPath $b.Path)) {
-      Start-Process -FilePath $b.Path -ArgumentList $b.Url
+  switch ($script:currentStep) {
+    1 {
+      $subtitleLabel.Text = "Choose which browser(s) you want to set up with N&T:"
+      $page1.Visible = $true
+      $tourPage.Visible = $false
+      $btnBack.Visible = $false
+      $btnNext.Text = "Next →"
+      $btnCancel.Text = "Skip"
+    }
+    2 {
+      $subtitleLabel.Text = "Turn on Developer Mode so your browser can load N&T"
+      $page1.Visible = $false
+      $tourPage.Visible = $true
+      $btnBack.Visible = $true
+      $btnNext.Text = "Next →"
+      $btnCancel.Text = "Close"
+      $tourHeading.Text = "1. Enable Developer Mode"
+      if ($hasFirefox -and -not $hasChromium) {
+        $tourBody.Text = "In Mozilla Firefox (about:debugging#/runtime/this-firefox):`n`n" +
+                         "• Click 'This Firefox' in the left sidebar.`n" +
+                         "• Keep this tab open — no extra developer toggle is needed."
+      } else {
+        $tourBody.Text = "In your browser's Extensions page (just opened):`n`n" +
+                         "• Chrome / Brave: Turn ON the 'Developer mode' switch in the top-right corner.`n" +
+                         "• Microsoft Edge: Turn ON 'Developer mode' in the left sidebar (or top-right)."
+      }
+    }
+    3 {
+      $subtitleLabel.Text = "Load the N&T extension folder into your browser"
+      $page1.Visible = $false
+      $tourPage.Visible = $true
+      $btnBack.Visible = $true
+      $btnNext.Text = "Next →"
+      $tourHeading.Text = "2. Load Unpacked Extension"
+      if ($hasFirefox -and -not $hasChromium) {
+        $tourBody.Text = "In 'This Firefox':`n`n" +
+                         "1. Click 'Load Temporary Add-on...'.`n" +
+                         "2. Paste the copied path (Ctrl+V) into the file dialog and press Enter.`n" +
+                         "3. Select manifest.json."
+      } else {
+        $tourBody.Text = "Now that Developer Mode is ON:`n`n" +
+                         "1. Click the 'Load unpacked' button (top-left).`n" +
+                         "2. Click the folder address bar or 'Folder:' box, press Ctrl+V to paste the copied path, and press Enter.`n" +
+                         "3. Click 'Select Folder'."
+      }
+    }
+    4 {
+      $subtitleLabel.Text = "Pin N&T to your toolbar for quick access"
+      $page1.Visible = $false
+      $tourPage.Visible = $true
+      $btnBack.Visible = $true
+      $btnNext.Text = "Finish"
+      $tourHeading.Text = "3. Pin & Verify Connection"
+      $tourBody.Text = "You're almost done!`n`n" +
+                       "1. Click the puzzle-piece Extensions icon in your browser toolbar.`n" +
+                       "2. Pin 'N&T Integration' so it stays visible.`n" +
+                       "3. Click the N&T icon and press 'Test connection' to confirm it links with the desktop app."
     }
   }
-
-  # 4. Show friendly guide
-  $msg = "Next steps in your browser:`n`n" +
-         "1. Enable 'Developer mode' (toggle in the top-right corner).`n" +
-         "2. Click the 'Load unpacked' button.`n" +
-         "3. Select the folder (the path is already copied to your clipboard: Ctrl+V).`n`n" +
-         "N&T Integration will be active immediately!"
-  [void][System.Windows.Forms.MessageBox]::Show($msg, "N&T Extension Setup", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information)
 }
 
+$btnBack.Add_Click({
+  if ($script:currentStep -gt 1) {
+    $script:currentStep--
+    Update-WizardStep
+  }
+})
+
+$btnNext.Add_Click({
+  if ($script:currentStep -eq 1) {
+    $selectedBrowsers = @($checkBoxes | Where-Object { $_.Checked } | ForEach-Object { $_.Tag })
+    $hasChromium = ($selectedBrowsers | Where-Object { $_.Id -ne 'firefox' }).Count -gt 0
+    $hasFirefox = ($selectedBrowsers | Where-Object { $_.Id -eq 'firefox' }).Count -gt 0
+
+    if ($cbClipboard.Checked) {
+      if ($hasFirefox -and -not $hasChromium -and $ffUnpacked -and (Test-Path -LiteralPath "$ffUnpacked\manifest.json")) {
+        try { [System.Windows.Forms.Clipboard]::SetText("$ffUnpacked\manifest.json") } catch {}
+      } elseif (Test-Path -LiteralPath $unpacked) {
+        try { [System.Windows.Forms.Clipboard]::SetText($unpacked) } catch {}
+      }
+    }
+
+    if (-not $script:browsersOpened) {
+      $script:browsersOpened = $true
+      if ($hasChromium -or -not $hasFirefox) {
+        if (Test-Path -LiteralPath $unpacked) { Start-Process explorer.exe "`"$unpacked`"" }
+        if ($crx -and (Test-Path -LiteralPath $crx)) { Start-Process explorer.exe "/select,`"$crx`"" }
+      }
+      if ($hasFirefox -and $ffUnpacked -and (Test-Path -LiteralPath $ffUnpacked)) {
+        Start-Process explorer.exe "`"$ffUnpacked`""
+      }
+      foreach ($b in $selectedBrowsers) {
+        if ($b.Path -and (Test-Path -LiteralPath $b.Path)) {
+          Start-Process -FilePath $b.Path -ArgumentList $b.Url
+        }
+      }
+    }
+
+    $script:currentStep = 2
+    Update-WizardStep
+  } elseif ($script:currentStep -lt 4) {
+    $script:currentStep++
+    Update-WizardStep
+  } else {
+    $form.DialogResult = [System.Windows.Forms.DialogResult]::OK
+    $form.Close()
+  }
+})
+
+Update-WizardStep
+[void]$form.ShowDialog()
 $form.Dispose()

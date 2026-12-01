@@ -21,7 +21,7 @@
         </Grid>
 
         <!-- Duplicate download warning card -->
-        <Border x:Name="DuplicateCard" Background="{DynamicResource AccentSoftBrush}" BorderBrush="{DynamicResource WarningBrush}" BorderThickness="1" CornerRadius="{DynamicResource ControlRadius}" Padding="12,10" Margin="0,0,0,12" Visibility="Collapsed">
+        <Border x:Name="DuplicateCard" Background="{DynamicResource CanvasBrush}" BorderBrush="{DynamicResource WarningBrush}" BorderThickness="1" CornerRadius="{DynamicResource ControlRadius}" Padding="12,10" Margin="0,0,0,12" Visibility="Collapsed">
           <Grid>
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width="Auto"/>
@@ -35,6 +35,39 @@
                 <Button x:Name="DuplicateOpenFileBtn" Content="Open file" Click="DuplicateOpenFile_Click" Style="{StaticResource StripCommand}" local:Ui.Icon="{StaticResource IconFile}" Margin="0,0,6,0" ToolTip="Open the already downloaded file"/>
                 <Button x:Name="DuplicateOpenFolderBtn" Content="Open folder" Click="DuplicateOpenFolder_Click" Style="{StaticResource StripCommand}" local:Ui.Icon="{StaticResource IconFolder}" ToolTip="Open containing folder"/>
               </WrapPanel>
+            </StackPanel>
+          </Grid>
+        </Border>
+
+        <StackPanel x:Name="MediaOptionsPanel" Margin="0,0,0,12" Visibility="Collapsed">
+          <Grid Margin="0,0,0,6">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*"/>
+              <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <Label Content="Video / Audio _quality" Target="{Binding ElementName=QualityCombo}" Foreground="{DynamicResource InkBrush}" Padding="0" VerticalAlignment="Center"/>
+            <TextBlock Grid.Column="1" Style="{StaticResource Muted}" VerticalAlignment="Center" Text="Powered by yt-dlp"/>
+          </Grid>
+          <ComboBox x:Name="QualityCombo" SelectionChanged="QualityCombo_SelectionChanged" AutomationProperties.Name="Video or audio quality">
+            <ComboBoxItem Content="Best Available (4K / 1440p / 1080p)" Tag="best" IsSelected="True"/>
+            <ComboBoxItem Content="1080p Full HD" Tag="1080"/>
+            <ComboBoxItem Content="720p HD" Tag="720"/>
+            <ComboBoxItem Content="480p SD" Tag="480"/>
+            <ComboBoxItem Content="Audio only (.m4a)" Tag="m4a"/>
+            <ComboBoxItem Content="Audio only (.mp3)" Tag="mp3"/>
+          </ComboBox>
+        </StackPanel>
+
+        <Border x:Name="FfmpegWarningCard" Background="{DynamicResource CanvasBrush}" BorderBrush="{DynamicResource WarningBrush}" BorderThickness="1" CornerRadius="{DynamicResource ControlRadius}" Padding="12,10" Margin="0,0,0,12" Visibility="Collapsed">
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto"/>
+              <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <Path Data="{StaticResource IconAlert}" Stroke="{DynamicResource WarningBrush}" StrokeThickness="1.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Width="18" Height="18" Margin="0,2,10,0" VerticalAlignment="Top"/>
+            <StackPanel Grid.Column="1">
+              <TextBlock Text="FFmpeg needed for this option" FontWeight="SemiBold" Foreground="{DynamicResource InkBrush}"/>
+              <TextBlock x:Name="FfmpegWarningDetails" Text="FFmpeg is needed to convert audio to MP3 or merge high-resolution streams." Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,2,0,0"/>
             </StackPanel>
           </Grid>
         </Border>
@@ -74,22 +107,33 @@
           </StackPanel>
         </Grid>
 
-        <StackPanel Margin="0,14,0,0">
-          <Label Content="Download _URL" Target="{Binding ElementName=UrlDisplay}" Foreground="{DynamicResource InkBrush}" Padding="0,0,0,6"/>
-          <TextBox x:Name="UrlDisplay" IsReadOnly="True" Background="{DynamicResource SidebarBrush}" AutomationProperties.Name="Download URL"/>
-        </StackPanel>
+        <Grid Margin="0,14,0,0">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="12"/>
+            <ColumnDefinition Width="210"/>
+          </Grid.ColumnDefinitions>
+          <StackPanel Grid.Column="0">
+            <Label Content="Download _URL" Target="{Binding ElementName=UrlDisplay}" Foreground="{DynamicResource InkBrush}" Padding="0,0,0,6"/>
+            <TextBox x:Name="UrlDisplay" IsReadOnly="True" Background="{DynamicResource CanvasBrush}" AutomationProperties.Name="Download URL"/>
+          </StackPanel>
+          <StackPanel Grid.Column="2">
+            <Label Content="_Queue (for Add to queue)" Target="{Binding ElementName=QueueCombo}" Foreground="{DynamicResource InkBrush}" Padding="0,0,0,6"/>
+            <ComboBox x:Name="QueueCombo" AutomationProperties.Name="Target download queue"/>
+          </StackPanel>
+        </Grid>
 
-        <Expander x:Name="MoreOptions" Header="More _options" Margin="0,14,0,0" AutomationProperties.Name="More options: speed limit, concurrency and schedule">
+        <Expander x:Name="MoreOptions" Header="More _options" Margin="0,14,0,0" AutomationProperties.Name="More options: speed limit and simultaneous downloads">
           <StackPanel Margin="0,6,0,0">
             <StackPanel Margin="0,4,0,0">
-              <Label Content="Speed _limit (KiB/s; blank = unlimited)" Target="{Binding ElementName=SpeedInput}" Foreground="{DynamicResource InkBrush}" Padding="0,0,0,6"/>
-              <TextBox x:Name="SpeedInput" AutomationProperties.Name="Speed limit in KiB per second"/>
-              <TextBlock Text="Positive whole numbers; shared across this download's segments." Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+              <Label Content="Max _speed (KB/s; blank = unlimited)" Target="{Binding ElementName=SpeedInput}" Foreground="{DynamicResource InkBrush}" Padding="0,0,0,6"/>
+              <TextBox x:Name="SpeedInput" AutomationProperties.Name="Speed limit in KB per second"/>
+              <TextBlock Text="Whole numbers (1 KB/s = 1024 B/s), shared across connections for this file." Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
             </StackPanel>
             <StackPanel Margin="0,12,0,0">
-              <Label Content="Queue _concurrency (download at the same time)" Target="{Binding ElementName=ConcurrentInput}" Foreground="{DynamicResource InkBrush}" Padding="0,0,0,6"/>
-              <ComboBox x:Name="ConcurrentInput" AutomationProperties.Name="Queue concurrency">
-                <ComboBoxItem Content="1 download at a time (Sequential queue)" Tag="1"/>
+              <Label Content="_Simultaneous downloads (app-wide)" Target="{Binding ElementName=ConcurrentInput}" Foreground="{DynamicResource InkBrush}" Padding="0,0,0,6"/>
+              <ComboBox x:Name="ConcurrentInput" AutomationProperties.Name="Simultaneous downloads">
+                <ComboBoxItem Content="1 download at a time (one by one)" Tag="1"/>
                 <ComboBoxItem Content="2 downloads at a time" Tag="2"/>
                 <ComboBoxItem Content="3 downloads at a time (Default)" Tag="3"/>
                 <ComboBoxItem Content="4 downloads at a time" Tag="4"/>
@@ -97,7 +141,7 @@
                 <ComboBoxItem Content="8 downloads at a time" Tag="8"/>
                 <ComboBoxItem Content="16 downloads at a time" Tag="16"/>
               </ComboBox>
-              <TextBlock Text="How many queued files to download at the same time." Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+              <TextBlock Text="Sets how many queued downloads run together across the app." Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
             </StackPanel>
             <StackPanel Margin="0,12,0,0" x:Name="SchedulePanel" Visibility="Collapsed">
               <Label Content="Local date and _time (yyyy-MM-dd HH:mm)" Target="{Binding ElementName=ScheduleInput}" Foreground="{DynamicResource InkBrush}" Padding="0,0,0,6"/>

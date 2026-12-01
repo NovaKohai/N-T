@@ -49,7 +49,8 @@ public sealed class UpdateChecker
     public const string DefaultApiBase = "https://api.github.com";
     public const string RepositoryUrl = "https://github.com/" + Repository;
     public const string ChangelogUrl = RepositoryUrl + "/blob/main/CHANGELOG.md";
-    public const string DefaultCloudflareApiBase = "https://n-t.amouhamed1998.workers.dev";
+    public const string DefaultCloudflareHost = "n-t.amouhamed1998.workers.dev";
+    public const string DefaultCloudflareApiBase = "https://" + DefaultCloudflareHost;
     private static readonly Regex InstallerName = new(@"^(?:NeoDM|N[&.]T)-Setup(-[0-9A-Za-z.\-_]+)?\.msi$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
     private readonly string apiBase, currentVersion;
     private readonly Func<ProxyOptions?> proxy;
@@ -68,11 +69,8 @@ public sealed class UpdateChecker
         uri.Scheme == Uri.UriSchemeHttps && (uri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase) || uri.Host.EndsWith(".github.com", StringComparison.OrdinalIgnoreCase) || uri.Host.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase));
 
     public static bool IsCloudflareUrl(Uri uri) =>
-        uri.Scheme == Uri.UriSchemeHttps && (
-            uri.Host.EndsWith(".workers.dev", StringComparison.OrdinalIgnoreCase) ||
-            uri.Host.EndsWith(".pages.dev", StringComparison.OrdinalIgnoreCase) ||
-            uri.Host.EndsWith(".r2.cloudflarestorage.com", StringComparison.OrdinalIgnoreCase) ||
-            uri.Host.EndsWith(".cloudflare.com", StringComparison.OrdinalIgnoreCase));
+        uri.Scheme == Uri.UriSchemeHttps &&
+        uri.Host.Equals(DefaultCloudflareHost, StringComparison.OrdinalIgnoreCase);
 
     public static bool IsTrustedUrl(Uri uri, string? configuredHost = null)
     {

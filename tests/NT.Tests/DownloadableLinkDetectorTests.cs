@@ -21,9 +21,11 @@ public static class DownloadableLinkDetectorTests
         // 3. Batch URL patterns
         AssertTrue(DownloadableLinkDetector.TryDetect("https://example.com/gallery/img_[01-10].mp4", out _, out _));
 
-        // 4. Magnet links
+        // 4. Magnet links (both standard order and reordered parameters)
         string magnet = "magnet:?xt=urn:btih:c12fe1c06bba254a9dc9f519f335380dc1f74c38&dn=Test";
         AssertTrue(DownloadableLinkDetector.TryDetect(magnet, out var uMag, out var isMag) && isMag && uMag == magnet);
+        string magnetReordered = "magnet:?dn=Test&tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337%2Fannounce&xt=urn:btih:c12fe1c06bba254a9dc9f519f335380dc1f74c38";
+        AssertTrue(DownloadableLinkDetector.TryDetect(magnetReordered, out var uMag2, out var isMag2) && isMag2 && uMag2 == magnetReordered);
 
         // 5. YouTube URLs
         AssertTrue(DownloadableLinkDetector.TryDetect("https://www.youtube.com/watch?v=dQw4w9WgXcQ", out _, out _));

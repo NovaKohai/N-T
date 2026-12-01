@@ -6,7 +6,22 @@ public sealed class DiskSpaceException(string message) : IOException(message);
 /// <summary>TargetDirectory (optional): the exact folder to save into, chosen by the user; null = the engine's own folder (category rules). It is created if
 /// missing, must be writable, and is kept for the job's lifetime (also across restarts and name refinement).
 /// FileName null or AutoName true = NeoDM may still refine the name from the server (Content-Disposition, redirects, Content-Type, file signature); an explicit name is kept as is.</summary>
-public record DownloadRequest(string Url, string? FileName = null, string? Referer = null, string? Cookie = null, bool AutoName = false, string? TargetDirectory = null, string? ExpectedHash = null, string? HashAlgorithm = null);
+public record DownloadRequest(
+    string Url,
+    string? FileName = null,
+    string? Referer = null,
+    string? Cookie = null,
+    bool AutoName = false,
+    string? TargetDirectory = null,
+    string? ExpectedHash = null,
+    string? HashAlgorithm = null,
+    string? Quality = null,
+    string? PackageId = null,
+    string? PackageName = null,
+    IReadOnlyList<string>? MirrorUrls = null,
+    string? ArchivePassword = null,
+    string? OriginalHostUrl = null,
+    string? QueueId = null);
 
 /// <summary>A detached snapshot. Poll Jobs again for fresh progress.</summary>
 public sealed class DownloadJob
@@ -36,6 +51,13 @@ public sealed class DownloadJob
     public string? ExpectedHash { get; internal set; }
     public string? HashAlgorithm { get; internal set; }
     public bool? ChecksumVerified { get; internal set; }
+    public string? PackageId { get; internal set; }
+    public string? PackageName { get; internal set; }
+    public string? QueueId { get; internal set; }
+    public IReadOnlyList<string>? MirrorUrls { get; internal set; }
+    public int ActiveMirrorIndex { get; internal set; }
+    public DateTimeOffset? CooldownUntil { get; internal set; }
+    public string? StatusDetail { get; internal set; }
     public IReadOnlyList<DownloadSegmentSnapshot> Segments { get; internal set; } = Array.Empty<DownloadSegmentSnapshot>();
     internal DownloadJob Snapshot() => (DownloadJob)MemberwiseClone();
 }
@@ -84,7 +106,7 @@ public static class DownloadFileNames
     {
         value ??= "download.bin";
         var chars = value.Select(c => c < 32 || c == 127 || "<>:\"/\\|?*".Contains(c) ? '_' : c).ToArray();
-        var name = new string(chars).Trim().Trim('.');
+        var name = new string(chars).Trim(' ', '.');
         if (name.Length == 0) name = "download.bin";
         var stem = name.Split('.')[0].TrimEnd(' ');
         if (new[] { "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$" }.Contains(stem, StringComparer.OrdinalIgnoreCase) ||
@@ -97,7 +119,8 @@ public static class DownloadFileNames
             if (extension.Length > 20) extension = "";
             name = name[..(180 - extension.Length)] + extension;
         }
-        return name.TrimEnd(' ', '.');
+        name = name.TrimEnd(' ', '.');
+        return name.Length == 0 ? "download.bin" : name;
     }
 }
 
@@ -119,3 +142,37 @@ public sealed record HlsSegmentEntry(
     double Duration,
     string? MapUri,
     string ChunkFile);
+
+public enum QueueScheduleKind { None, OneTime, Weekly }
+
+/// <summary>Schedule rule attached to a named download queue.</summary>
+public sealed record DownloadQueueSchedule(
+    QueueScheduleKind Kind = QueueScheduleKind.None,
+    TimeSpan StartTime = default,
+    DateTimeOffset? OneTimeDateUtc = null,
+    int DaysMask = 0x7F,
+    bool StopAtEnabled = false,
+    TimeSpan StopTime = default)
+{
+    public static readonly DownloadQueueSchedule Empty = new();
+}
+
+/// <summary>Immutable snapshot of a download queue and its ordered job IDs.</summary>
+public sealed record DownloadQueueSnapshot(
+    string Id,
+    string Name,
+    bool IsBuiltIn,
+    bool IsRunning,
+    int MaxConcurrentDownloads,
+    DownloadQueueSchedule Schedule,
+    string CompletionActionName,
+    bool CompletionForce,
+    IReadOnlyList<string> JobIds);
+
+/// <summary>Mutable configuration applied to a queue via <see cref="DownloadManager.ConfigureQueue"/>.</summary>
+public sealed record DownloadQueueSettings(
+    string Name,
+    int MaxConcurrentDownloads,
+    DownloadQueueSchedule Schedule,
+    string CompletionActionName = "None",
+    bool CompletionForce = false);

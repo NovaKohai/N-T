@@ -25,9 +25,23 @@ internal static class Program
         }
         string ffId = string.IsNullOrWhiteSpace(config.FirefoxExtensionId) ? "neodm@unlimitedera.com" : config.FirefoxExtensionId;
         if (string.Equals(caller, ffId, StringComparison.OrdinalIgnoreCase)) return true;
-        if (caller.EndsWith("bridge.firefox.json", StringComparison.OrdinalIgnoreCase) ||
-            caller.EndsWith("com.ndm.bridge.json", StringComparison.OrdinalIgnoreCase) ||
-            caller.EndsWith("com.nt.bridge.json", StringComparison.OrdinalIgnoreCase)) return true;
+
+        if (Path.IsPathFullyQualified(caller))
+        {
+            string fullCaller = Path.GetFullPath(caller);
+            string baseDir = Path.GetFullPath(AppContext.BaseDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string? callerDir = Path.GetDirectoryName(fullCaller)?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string fileName = Path.GetFileName(fullCaller);
+            bool isExpectedManifest =
+                string.Equals(fileName, "com.ndm.bridge.firefox.json", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(fileName, "com.nt.bridge.firefox.json", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(fileName, "com.ndm.bridge.json", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(fileName, "com.nt.bridge.json", StringComparison.OrdinalIgnoreCase);
+            if (isExpectedManifest && string.Equals(callerDir, baseDir, StringComparison.OrdinalIgnoreCase))
+            {
+                return args.Length < 2 || string.Equals(args[1], ffId, StringComparison.OrdinalIgnoreCase);
+            }
+        }
         return false;
     }
     static async Task<int> Main(string[] args)
@@ -49,7 +63,22 @@ internal static class Program
                 await WriteFrame(output, reply);
             }
         }
-        catch { return 1; } // Never emit diagnostics or secrets on stdout.
+        catch (Exception ex) { LogNativeError("Main", ex); return 1; } // Never emit diagnostics or secrets on stdout.
+    }
+    static void LogNativeError(string source, Exception ex)
+    {
+        try
+        {
+            string stateDir = Environment.GetEnvironmentVariable("NT_STATE_DIR")
+                           ?? Environment.GetEnvironmentVariable("NDM_STATE_DIR")
+                           ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "N&T");
+            Directory.CreateDirectory(stateDir);
+            string logPath = Path.Combine(stateDir, "native-host-errors.log");
+            if (File.Exists(logPath) && new FileInfo(logPath).Length > 256 * 1024)
+                File.Move(logPath, logPath + ".bak", overwrite: true);
+            File.AppendAllText(logPath, $"[{DateTime.UtcNow:yyyy-MM-dd HH:mm:ss} UTC] [{source}] {ex.GetType().Name}: {ex.Message}\n");
+        }
+        catch { }
     }
     static byte[] Error(string text) => JsonSerializer.SerializeToUtf8Bytes(new { ok = false, error = text });
     internal static async Task<byte[]?> ReadFrame(Stream input)
@@ -78,6 +107,38 @@ internal static class Program
     /// extensions that asked for it (<c>keepAlive:true</c> in the request); an older extension gets exactly one reply frame as before.</summary>
     internal static readonly byte[] PendingFrame = Encoding.UTF8.GetBytes("{\"pending\":true}");
     internal static TimeSpan PendingInterval = TimeSpan.FromSeconds(15);
+    static async Task<JsonElement> SendControlToPipeAsync(byte[] payload, Config config, string pipeName)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = deadline.Token;
+        using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        try { using var first = CancellationTokenSource.CreateLinkedTokenSource(ct); first.CancelAfter(300); await pipe.ConnectAsync(first.Token); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            var app = config.AppPath ?? Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../app/NT.exe"));
+            if (!Path.IsPathFullyQualified(app) || !File.Exists(app)) throw new FileNotFoundException();
+            Process.Start(new ProcessStartInfo(app) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(app)! });
+            await pipe.ConnectAsync(ct);
+        }
+        AllowAppForeground(pipe);
+        await pipe.WriteAsync(payload, ct);
+        await pipe.WriteAsync(new byte[] { 10 }, ct);
+        await pipe.FlushAsync(ct);
+
+        var buffer = new MemoryStream();
+        byte[] one = new byte[1];
+        while (true)
+        {
+            int n = await pipe.ReadAsync(one, ct);
+            if (n == 0) throw new EndOfStreamException();
+            if (one[0] == 10) break;
+            if (buffer.Length >= Max) throw new InvalidDataException();
+            buffer.WriteByte(one[0]);
+        }
+        using var replyDoc = JsonDocument.Parse(buffer.ToArray());
+        return replyDoc.RootElement.Clone();
+    }
+
     static async Task<byte[]> Handle(byte[] message, Config config, string pipeName = "NT.Downloads", Func<byte[], Task>? pending = null)
     {
         using var doc = JsonDocument.Parse(message); var root = doc.RootElement;
@@ -94,21 +155,67 @@ internal static class Program
             }
             string refUrl = Field(root, "referer");
             if (refUrl.Length > 0 && !Http(refUrl)) refUrl = "";
-            byte[] batchPayload = JsonSerializer.SerializeToUtf8Bytes(new { action = "import-batch", value = string.Join("\n", validUrls), referer = refUrl });
+            string batchCookie = Field(root, "cookie", 32768);
+            byte[] batchPayload = JsonSerializer.SerializeToUtf8Bytes(new { action = "import-batch", value = string.Join("\n", validUrls), referer = refUrl, cookie = batchCookie });
+            if (batchPayload.Length >= Max) throw new InvalidDataException();
 
-            using var batchDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(10)); var bct = batchDeadline.Token;
-            using var bpipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-            try { using var first = CancellationTokenSource.CreateLinkedTokenSource(bct); first.CancelAfter(300); await bpipe.ConnectAsync(first.Token); }
-            catch (OperationCanceledException) when (!bct.IsCancellationRequested)
+            var appReply = await SendControlToPipeAsync(batchPayload, config, pipeName);
+            bool okApp = appReply.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True;
+            if (!okApp)
             {
-                var app = config.AppPath ?? Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../app/NT.exe"));
-                if (!Path.IsPathFullyQualified(app) || !File.Exists(app)) throw new FileNotFoundException();
-                Process.Start(new ProcessStartInfo(app) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(app)! });
-                await bpipe.ConnectAsync(bct);
+                string errMsg = appReply.TryGetProperty("error", out var errEl) && errEl.ValueKind == JsonValueKind.String
+                    ? errEl.GetString()!
+                    : "The running instance could not accept the batch.";
+                return Error(errMsg);
             }
-            AllowAppForeground(bpipe);
-            await bpipe.WriteAsync(batchPayload, bct); await bpipe.WriteAsync(new byte[] { 10 }, bct); await bpipe.FlushAsync(bct);
             return JsonSerializer.SerializeToUtf8Bytes(new { ok = true, count = validUrls.Count });
+        }
+        if (root.TryGetProperty("action", out var batchChunkAction) && batchChunkAction.GetString() == "batch-chunk")
+        {
+            string batchId = Field(root, "batchId", 64);
+            if (string.IsNullOrEmpty(batchId) || !root.TryGetProperty("chunkIndex", out var idxEl) || !root.TryGetProperty("totalChunks", out var totalEl) || !root.TryGetProperty("isLastChunk", out var lastEl))
+                throw new InvalidDataException();
+
+            int chunkIndex = idxEl.GetInt32();
+            int totalChunks = totalEl.GetInt32();
+            bool isLastChunk = lastEl.GetBoolean();
+            if (chunkIndex < 0 || totalChunks < 1 || chunkIndex >= totalChunks) throw new InvalidDataException();
+
+            if (!root.TryGetProperty("urls", out var urlsArray) || urlsArray.ValueKind != JsonValueKind.Array) throw new InvalidDataException();
+            var validUrls = new List<string>();
+            foreach (var el in urlsArray.EnumerateArray())
+            {
+                var u = el.GetString();
+                if (!string.IsNullOrEmpty(u) && Http(u) && validUrls.Count < 500) validUrls.Add(u);
+            }
+
+            string refUrl = Field(root, "referer");
+            if (refUrl.Length > 0 && !Http(refUrl)) refUrl = "";
+            string chunkCookie = Field(root, "cookie", 32768);
+
+            byte[] chunkPayload = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                action = "batch-chunk",
+                batchId,
+                chunkIndex,
+                totalChunks,
+                isLastChunk,
+                referer = refUrl,
+                cookie = chunkCookie,
+                urls = validUrls
+            });
+            if (chunkPayload.Length >= Max) throw new InvalidDataException();
+
+            var appReply = await SendControlToPipeAsync(chunkPayload, config, pipeName);
+            bool okApp = appReply.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True;
+            if (!okApp)
+            {
+                string errMsg = appReply.TryGetProperty("error", out var errEl) && errEl.ValueKind == JsonValueKind.String
+                    ? errEl.GetString()!
+                    : "The running instance could not accept this batch chunk.";
+                return Error(errMsg);
+            }
+            return JsonSerializer.SerializeToUtf8Bytes(new { ok = true, batchId, chunkIndex, isLastChunk, count = validUrls.Count });
         }
         if (root.TryGetProperty("method", out var method) && method.GetString() != "GET") throw new InvalidDataException();
         string url = Field(root,"url"), fileName = Field(root,"fileName",255), referer = Field(root,"referer"), cookie = Field(root,"cookie",32768), mime = Field(root,"mime",100);
@@ -227,7 +334,31 @@ internal static class Program
             }
             finally { PendingInterval = saved; }
         }
+        {
+            // Caller validation: Chromium origin exact match, Firefox manifest in AppContext.BaseDirectory + origin, spoofed external paths rejected
+            var cfg = new Config("hohmmojlhbkelkobobpkochpdempcihd", null, "neodm@unlimitedera.com");
+            if (!IsValidCaller(new[] { "chrome-extension://hohmmojlhbkelkobobpkochpdempcihd/" }, cfg)) return 1;
+            if (!IsValidCaller(new[] { Path.Combine(AppContext.BaseDirectory, "com.nt.bridge.firefox.json"), "neodm@unlimitedera.com" }, cfg)) return 1;
+            if (IsValidCaller(new[] { @"C:\Users\Public\evil\com.nt.bridge.json" }, cfg)) return 1;
+            if (IsValidCaller(new[] { Path.Combine(AppContext.BaseDirectory, "com.nt.bridge.firefox.json"), "evil@other.org" }, cfg)) return 1;
+        }
+        {
+            // batch-chunk waits for pipe reply and propagates app failure
+            string name = "NT.SelfTest." + Guid.NewGuid().ToString("N");
+            using var server = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            var serve = Task.Run(async () => {
+                await server.WaitForConnectionAsync();
+                using var reader = new StreamReader(server, Encoding.UTF8, false, 1024, true);
+                _ = await reader.ReadLineAsync();
+                await server.WriteAsync(Encoding.UTF8.GetBytes("{\"ok\":false,\"error\":\"batch rejected\"}\n"));
+                await server.FlushAsync();
+            });
+            var resp = await Handle(Encoding.UTF8.GetBytes("{\"action\":\"batch-chunk\",\"batchId\":\"b1\",\"chunkIndex\":0,\"totalChunks\":1,\"isLastChunk\":true,\"urls\":[\"https://example.org/a.bin\"]}"), new Config("hohmmojlhbkelkobobpkochpdempcihd", null), name);
+            await serve;
+            if (!Encoding.UTF8.GetString(resp).Contains("batch rejected", StringComparison.Ordinal)) return 1;
+        }
         Console.Error.WriteLine("PASS keep-alive: pending frames only for extensions that ask, never forwarded, app hang-up ends the wait");
+        Console.Error.WriteLine("PASS security & batch: caller path bound to host dir; batch actions wait for pipe reply");
         Console.Error.WriteLine("PASS framing: UTF-8, little-endian, EOF, zero/oversized/truncated frames; current-user pipe request and exact positive/negative ACK; optional fileName/mime forwarded, bad values rejected"); return 0;
     }
 }

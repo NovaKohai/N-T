@@ -33,6 +33,8 @@ public sealed partial class DownloadManager : IDisposable
     }
     private readonly Func<string, string>? pathResolver;
     private readonly HttpClient client;
+    private readonly HostRateLimiter _hostLimiter = new();
+    public HostRateLimiter HostLimiter => _hostLimiter;
     private readonly FileStream ownership;
     private readonly List<Work> jobs = new();
     private readonly HashSet<Work> activeJobs = new();
@@ -77,6 +79,7 @@ public sealed partial class DownloadManager : IDisposable
         TryCleanupStagingDirectory(Path.Combine(downloads, ".ndm-staging"));
         Directory.CreateDirectory(state);
         queuePath = Path.Combine(state, "queue.json");
+        queuesPath = Path.Combine(state, "queues.json");
         ownership = new FileStream(Path.Combine(state, "queue.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         var handler = new SocketsHttpHandler
         {
@@ -122,7 +125,14 @@ public sealed partial class DownloadManager : IDisposable
                 name = AvailableName(DownloadFileNames.Sanitize(candidate));
                 targetDir = pathResolver?.Invoke(name) ?? downloads;
             }
-            var status = startPaused ? "Paused" : (scheduledAt > DateTimeOffset.UtcNow ? "Scheduled" : "Queued");
+            QueueEntry? targetQueue = null;
+            if (!string.IsNullOrWhiteSpace(request.QueueId))
+            {
+                targetQueue = TryFindQueueLocked(request.QueueId)
+                    ?? throw new ArgumentException("The selected download queue no longer exists.", nameof(request));
+            }
+            var holdInStoppedQueue = targetQueue is { IsRunning: false };
+            var status = startPaused ? "Paused" : (scheduledAt > DateTimeOffset.UtcNow ? "Scheduled" : (holdInStoppedQueue ? "Paused" : "Queued"));
             var work = new Work
             {
                 Request = request,
@@ -131,16 +141,21 @@ public sealed partial class DownloadManager : IDisposable
                     Id = Guid.NewGuid().ToString("N"), Url = request.Url, FileName = name,
                     FilePath = Path.Combine(targetDir, name), ScheduledAt = scheduledAt,
                     Referer = request.Referer, AddedAt = DateTimeOffset.UtcNow,
-                    Status = status
+                    Status = status,
+                    PackageId = request.PackageId,
+                    PackageName = request.PackageName,
+                    QueueId = targetQueue?.Id,
+                    MirrorUrls = request.MirrorUrls
                 }
             };
             jobs.Add(work);
-            try { SaveLocked(); }
-            catch { jobs.Remove(work); throw; }
+            targetQueue?.JobIds.Add(work.Job.Id);
+            try { SaveLocked(); if (targetQueue is not null) SaveQueuesLocked(); }
+            catch { jobs.Remove(work); targetQueue?.JobIds.Remove(work.Job.Id); throw; }
             result = SnapshotLocked(work);
         }
         Notify();
-        if (!startPaused) Tick(null);
+        if (!startPaused && result.Status != "Paused") Tick(null);
         return Task.FromResult(result);
     }
 
@@ -164,19 +179,38 @@ public sealed partial class DownloadManager : IDisposable
         return true;
     }
 
-    /// <summary>Starts processing queued downloads by resuming paused jobs to Queued status.</summary>
+    /// <summary>Starts processing queued downloads globally across unqueued items and queues.</summary>
     public int StartQueue()
     {
         int count = 0;
         lock (gate)
         {
             ThrowIfDisposed();
+            var now = DateTimeOffset.UtcNow;
+            foreach (var q in queues)
+            {
+                bool anyInQ = false;
+                foreach (var jobId in q.JobIds)
+                {
+                    var qw = jobs.FirstOrDefault(x => x.Job.Id == jobId);
+                    if (qw is null) continue;
+                    if (qw.Job.Status == "Paused")
+                    {
+                        qw.Job.Error = null;
+                        qw.Job.Status = qw.Job.ScheduledAt > now ? "Scheduled" : "Queued";
+                        anyInQ = true;
+                    }
+                    else if (qw.Job.Status is "Queued" or "Downloading" or "Connecting") anyInQ = true;
+                }
+                q.IsRunning = anyInQ;
+                q.CompletedThisRun = false;
+            }
             foreach (var w in jobs)
             {
                 if (w.Job.Status == "Paused")
                 {
                     w.Job.Error = null;
-                    w.Job.Status = w.Job.ScheduledAt > DateTimeOffset.UtcNow ? "Scheduled" : "Queued";
+                    w.Job.Status = w.Job.ScheduledAt > now ? "Scheduled" : "Queued";
                     count++;
                 }
                 else if (w.Job.Status == "Queued")
@@ -184,31 +218,37 @@ public sealed partial class DownloadManager : IDisposable
                     count++;
                 }
             }
-            if (count > 0) SaveLocked();
+            if (count > 0) SaveAllLocked();
         }
         Notify();
         Tick(null);
         return count;
     }
 
-    /// <summary>Stops active queue downloads by pausing currently downloading jobs.</summary>
+    /// <summary>Stops active downloads across unqueued items and queues.</summary>
     public int StopQueue()
     {
         int count = 0;
         lock (gate)
         {
             ThrowIfDisposed();
+            foreach (var q in queues)
+            {
+                q.IsRunning = false;
+                q.CompletedThisRun = false;
+            }
             foreach (var w in jobs)
             {
                 if (w.Job.Status is "Downloading" or "Connecting" or "Queued")
                 {
                     w.Job.Status = "Paused";
                     w.Job.SpeedBytesPerSecond = 0;
+                    w.BypassQueueHold = false;
                     w.Cancellation?.Cancel();
                     count++;
                 }
             }
-            if (count > 0) SaveLocked();
+            if (count > 0) SaveAllLocked();
         }
         Notify();
         return count;
@@ -221,7 +261,7 @@ public sealed partial class DownloadManager : IDisposable
             ThrowIfDisposed();
             var w = Find(id);
             if (w.Job.Status == "Completed") return;
-            w.Job.Status = "Paused"; w.Job.SpeedBytesPerSecond = 0;
+            w.Job.Status = "Paused"; w.Job.SpeedBytesPerSecond = 0; w.BypassQueueHold = false;
             w.Cancellation?.Cancel(); SaveLocked();
         }
         Notify();
@@ -235,6 +275,7 @@ public sealed partial class DownloadManager : IDisposable
             var w = Find(id);
             if (w.Job.Status == "Completed" || w.Job.Status == "Downloading") return;
             w.Job.Error = null;
+            w.BypassQueueHold = w.Job.QueueId is not null;
             w.Job.Status = w.Job.ScheduledAt > DateTimeOffset.UtcNow ? "Scheduled" : "Queued";
             SaveLocked();
         }
@@ -250,6 +291,7 @@ public sealed partial class DownloadManager : IDisposable
             if (w.Job.Status == "Completed") return;
             w.Cancellation?.Cancel();
             w.Job.ScheduledAt = scheduledAt;
+            w.BypassQueueHold = w.Job.QueueId is not null;
             w.Job.Status = scheduledAt > DateTimeOffset.UtcNow ? "Scheduled" : "Queued";
             SaveLocked();
         }
@@ -279,7 +321,10 @@ public sealed partial class DownloadManager : IDisposable
         {
             ThrowIfDisposed(); w = Find(id); w.Removed = true;
             path = w.Job.FilePath;
-            w.Cancellation?.Cancel(); jobs.Remove(w); SaveLocked();
+            w.Cancellation?.Cancel(); jobs.Remove(w);
+            bool removedFromQueue = w.Job.QueueId is { } qid && TryFindQueueLocked(qid) is { } q && q.JobIds.Remove(w.Job.Id);
+            SaveLocked();
+            if (removedFromQueue) SaveQueuesLocked();
             if (w.Runner == null) DeletePartial(w);
         }
         Notify();
@@ -421,19 +466,40 @@ public sealed partial class DownloadManager : IDisposable
             ThrowIfDisposed();
             var w = Find(id);
             ResetParts(w);
-            w.Job.Error = null; w.Job.ScheduledAt = null; w.Job.Status = "Queued";
+            w.ActiveMirrorIndex = 0; w.ExpectedMirrorLength = 0; w.ChecksumVerified = null;
+            w.Job.Error = null; w.Job.ScheduledAt = null;
+            w.BypassQueueHold = w.Job.QueueId is not null;
+            w.Job.Status = "Queued";
             SaveLocked();
         }
         Notify(); Tick(null);
     }
 
+    private void LaunchWorkLocked(Work w)
+    {
+        w.Job.Status = "Downloading"; w.Job.Error = null;
+        w.Cancellation = new CancellationTokenSource();
+        w.SampleAt = Stopwatch.GetTimestamp(); w.SampleBytes = w.Job.DownloadedBytes;
+        w.HasSpeedSample = false; w.Job.SpeedBytesPerSecond = 0; w.Job.ResumeSupported = null;
+        lock (w.RateGate) { w.NextWriteAt = Stopwatch.GetTimestamp(); w.RateVersion++; }
+        activeJobs.Add(w);
+        var token = w.Cancellation.Token;
+        w.Runner = Task.Run(() => RunAsync(w, token));
+    }
+
     private void Tick(object? ignored)
     {
         bool notify = false;
+        List<string>? completedQueueIds = null;
         lock (gate)
         {
             if (disposed) return;
             var now = DateTimeOffset.UtcNow;
+            if (EvaluateQueueSchedulesLocked(now))
+            {
+                notify = true;
+                try { SaveAllLocked(); } catch (Exception ex) { LastPersistenceError = ex.Message; }
+            }
             foreach (var w in jobs.Where(w => w.Runner != null))
             {
                 var elapsed = Stopwatch.GetElapsedTime(w.SampleAt).TotalSeconds;
@@ -448,21 +514,20 @@ public sealed partial class DownloadManager : IDisposable
                     notify = true;
                 }
             }
-            var active = activeJobs.Count;
+            var directActive = activeJobs.Count(w => w.Job.QueueId is null || w.BypassQueueHold);
+            int limit = options.StrictSequential ? 1 : maxConcurrentDownloads;
             foreach (var w in jobs)
             {
-                int limit = options.StrictSequential ? 1 : maxConcurrentDownloads;
-                if (active >= limit) break;
+                if (directActive >= limit) break;
+                if (w.Job.QueueId is not null && !w.BypassQueueHold) continue;
                 if (w.Runner != null || w.Job.Status is not ("Queued" or "Scheduled") || w.Job.ScheduledAt > now) continue;
-                w.Job.Status = "Downloading"; w.Job.Error = null;
-                w.Cancellation = new CancellationTokenSource();
-                w.SampleAt = Stopwatch.GetTimestamp(); w.SampleBytes = w.Job.DownloadedBytes;
-                w.HasSpeedSample = false; w.Job.SpeedBytesPerSecond = 0; w.Job.ResumeSupported = null;
-                lock (w.RateGate) { w.NextWriteAt = Stopwatch.GetTimestamp(); w.RateVersion++; }
-                activeJobs.Add(w);
-                var token = w.Cancellation.Token;
-                w.Runner = Task.Run(() => RunAsync(w, token));
-                active++; notify = true;
+                LaunchWorkLocked(w);
+                directActive++; notify = true;
+            }
+            if (LaunchQueueJobsLocked(now, out completedQueueIds))
+            {
+                notify = true;
+                try { SaveAllLocked(); } catch (Exception ex) { LastPersistenceError = ex.Message; }
             }
             if (now - lastSave >= TimeSpan.FromSeconds(1))
             {
@@ -471,6 +536,7 @@ public sealed partial class DownloadManager : IDisposable
             }
         }
         if (notify) Notify();
+        NotifyQueueCompleted(completedQueueIds);
     }
 
     private async Task RunAsync(Work w, CancellationToken token)
@@ -489,6 +555,13 @@ public sealed partial class DownloadManager : IDisposable
                         await PublishAsync(w, token).ConfigureAwait(false);
                         break;
                     }
+                    if (IsMega(w))
+                    {
+                        await DownloadMegaAsync(w, token).ConfigureAwait(false);
+                        token.ThrowIfCancellationRequested();
+                        await PublishAsync(w, token).ConfigureAwait(false);
+                        break;
+                    }
                     if (IsHls(w, null))
                     {
                         await DownloadHlsAsync(w, token).ConfigureAwait(false);
@@ -500,6 +573,10 @@ public sealed partial class DownloadManager : IDisposable
                     lock (gate) { w.Probing = true; w.Job.ResumeSupported = null; }
                     try { probe = await ProbeAsync(w, token).ConfigureAwait(false); }
                     finally { lock (gate) w.Probing = false; }
+                    if (w.ActiveMirrorIndex > 0 && w.ExpectedMirrorLength > 0 && probe.Length > 0 && probe.Length != w.ExpectedMirrorLength)
+                    {
+                        throw new MirrorMismatchException($"Mirror file size mismatch (expected {w.ExpectedMirrorLength} bytes, mirror reported {probe.Length} bytes).");
+                    }
                     lock (gate) w.Job.ResumeSupported = probe.Ranges;
                     if (probe.Description is not null) SettleName(w, probe.Description, null);
                     if (probe.Length > 0)
@@ -523,6 +600,10 @@ public sealed partial class DownloadManager : IDisposable
                     {
                         await DownloadYoutubeAsync(w, token).ConfigureAwait(false);
                     }
+                    else if (IsMega(w))
+                    {
+                        await DownloadMegaAsync(w, token).ConfigureAwait(false);
+                    }
                     else if (IsHls(w, probe))
                     {
                         await DownloadHlsAsync(w, token).ConfigureAwait(false);
@@ -543,9 +624,33 @@ public sealed partial class DownloadManager : IDisposable
                     await PublishAsync(w, token).ConfigureAwait(false);
                     break;
                 }
+                catch (Exception ex) when (!token.IsCancellationRequested &&
+                                           ex is not DiskSpaceException &&
+                                           ShouldFailoverMirror(w, ex, attempt, options.RetryCount) &&
+                                           TryAdvanceMirror(w))
+                {
+                    attempt = -1;
+                    continue;
+                }
+                catch (RateLimitExceededException ex)
+                {
+                    lock (gate)
+                    {
+                        w.Job.Status = "Paused";
+                        w.Job.Error = ex.Message;
+                        w.Job.SpeedBytesPerSecond = 0;
+                    }
+                    Notify();
+                    return;
+                }
                 catch (Exception ex) when (!token.IsCancellationRequested && IsRetryable(ex) && attempt < options.RetryCount)
                 {
-                    await Task.Delay(TimeSpan.FromMilliseconds(Math.Min(4000, 250 * (1 << attempt))), token).ConfigureAwait(false);
+                    var host = HostRateLimiter.GetHostKey(w.ResolvedUrl ?? w.Request.Url);
+                    var remaining = _hostLimiter.GetRemainingWait(host);
+                    var delay = remaining > TimeSpan.Zero
+                        ? remaining
+                        : TimeSpan.FromMilliseconds(Math.Min(4000, 250 * (1 << attempt)));
+                    await Task.Delay(delay, token).ConfigureAwait(false);
                 }
             }
         }
@@ -562,6 +667,9 @@ public sealed partial class DownloadManager : IDisposable
             lock (gate)
             {
                 if (w.Job.Status == "Downloading") w.Job.Status = "Paused";
+                w.BypassQueueHold = false;
+                if (w.Job.Status == "Completed" && w.Job.QueueId is { } qid && TryFindQueueLocked(qid) is { IsRunning: true } q)
+                    q.CompletedThisRun = true;
                 w.Job.SpeedBytesPerSecond = 0;
                 w.Job.IsAssembling = false;
                 w.Cancellation?.Dispose(); w.Cancellation = null; w.Runner = null; activeJobs.Remove(w);
@@ -582,6 +690,8 @@ public sealed partial class DownloadManager : IDisposable
             return "Disk space full. There is not enough free space on the disk to save this download or its temporary parts. Please free up disk space and resume.";
         if (ex is HttpRequestException hre)
         {
+            if (hre.Data.Contains("NoRetry"))
+                return msg;
             if (hre.StatusCode == HttpStatusCode.Forbidden || msg.Contains("403"))
                 return "Access forbidden (403 Forbidden). The download link or security signature has expired, or requires the webpage's Referer/session cookies. Refresh the page in your browser or click 'Refresh address'.";
             if (hre.StatusCode == HttpStatusCode.Unauthorized || msg.Contains("401"))
@@ -625,9 +735,68 @@ public sealed partial class DownloadManager : IDisposable
     }
 
     private const string DefaultBrowserUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-    private static bool IsRetryable(Exception ex) => ex is not DiskSpaceException && (ex is IOException or HttpRequestException or OperationCanceledException);
+    private static bool IsRetryable(Exception ex) =>
+        ex is not DiskSpaceException &&
+        ex is not IntegrityMismatchException &&
+        ex is not MirrorMismatchException &&
+        !(ex is HttpRequestException hre && hre.Data.Contains("NoRetry")) &&
+        (ex is IOException or HttpRequestException or OperationCanceledException);
 
-    private HttpRequestMessage Request(Work w) => Request(w, w.Request.Url);
+    private static string ActiveRequestUrl(Work w) =>
+        w.ActiveMirrorIndex > 0 && w.Request.MirrorUrls is { Count: > 0 } mirrors && w.ActiveMirrorIndex <= mirrors.Count
+            ? mirrors[w.ActiveMirrorIndex - 1]
+            : w.Request.Url;
+
+    private static bool HasRemainingMirrors(Work w) =>
+        w.Request.MirrorUrls is { Count: > 0 } m && w.ActiveMirrorIndex < m.Count;
+
+    private static bool IsFatalHttpFailure(Exception ex) =>
+        ex is HttpRequestException hre &&
+        hre.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone or HttpStatusCode.UnavailableForLegalReasons or HttpStatusCode.Forbidden;
+
+    private static bool ShouldFailoverMirror(Work w, Exception ex, int attempt, int retryCap) =>
+        HasRemainingMirrors(w) &&
+        (ex is IntegrityMismatchException or MirrorMismatchException or RateLimitExceededException ||
+         IsFatalHttpFailure(ex) ||
+         attempt >= retryCap);
+
+    private bool TryAdvanceMirror(Work w)
+    {
+        if (!HasRemainingMirrors(w)) return false;
+        lock (gate)
+        {
+            if (!HasRemainingMirrors(w)) return false;
+            if (w.ExpectedMirrorLength == 0 && w.Total > 0) w.ExpectedMirrorLength = w.Total;
+            DeletePartial(w);
+            w.Segments.Clear();
+            w.Total = 0;
+            w.ETag = null;
+            w.Modified = null;
+            w.ResolvedUrl = null;
+            w.HosterDirectUrl = null;
+            w.HosterCookie = null;
+            w.ChecksumVerified = null;
+            w.Job.ResumeSupported = null;
+            w.Job.TotalBytes = w.Job.DownloadedBytes = 0;
+            w.Job.SpeedBytesPerSecond = 0;
+            w.HasSpeedSample = false;
+            w.ActiveMirrorIndex++;
+            w.Job.ActiveMirrorIndex = w.ActiveMirrorIndex;
+            w.Job.Error = null;
+            try { SaveLocked(); } catch { }
+        }
+        Notify();
+        return true;
+    }
+
+    private static bool IsSameAuthority(string? urlA, string? urlB)
+    {
+        if (!Uri.TryCreate(urlA, UriKind.Absolute, out var a) || !Uri.TryCreate(urlB, UriKind.Absolute, out var b))
+            return false;
+        return a.GetLeftPart(UriPartial.Authority).Equals(b.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private HttpRequestMessage Request(Work w) => Request(w, w.HosterDirectUrl ?? ActiveRequestUrl(w));
 
     private HttpRequestMessage Request(Work w, string url)
     {
@@ -644,12 +813,14 @@ public sealed partial class DownloadManager : IDisposable
             message.Headers.TryAddWithoutValidation("Sec-Fetch-Site", "cross-site");
         }
         message.Headers.TryAddWithoutValidation("User-Agent", DefaultBrowserUserAgent);
-        if (w.Request.Referer != null)
+        bool forwardPrimaryAuth = w.ActiveMirrorIndex == 0 || IsSameAuthority(w.Request.Url, url);
+        if (forwardPrimaryAuth && w.Request.Referer != null)
         {
             if (Uri.TryCreate(w.Request.Referer, UriKind.Absolute, out var refUri))
             {
                 message.Headers.Referrer = refUri;
-                message.Headers.TryAddWithoutValidation("Origin", refUri.GetLeftPart(UriPartial.Authority));
+                if (IsHlsUrl(url))
+                    message.Headers.TryAddWithoutValidation("Origin", refUri.GetLeftPart(UriPartial.Authority));
             }
         }
         else if (IsHlsUrl(url) && Uri.TryCreate(url, UriKind.Absolute, out var itemUri))
@@ -657,7 +828,9 @@ public sealed partial class DownloadManager : IDisposable
             message.Headers.Referrer = new Uri(itemUri.GetLeftPart(UriPartial.Authority) + "/");
             message.Headers.TryAddWithoutValidation("Origin", itemUri.GetLeftPart(UriPartial.Authority));
         }
-        if (w.Request.Cookie != null) message.Headers.Add("Cookie", w.Request.Cookie);
+        if (forwardPrimaryAuth && w.Request.Cookie != null) message.Headers.Add("Cookie", w.Request.Cookie);
+        else if (w.HosterCookie != null && w.HosterDirectUrl != null && IsSameAuthority(w.HosterDirectUrl, url))
+            message.Headers.TryAddWithoutValidation("Cookie", w.HosterCookie);
         return message;
     }
 
@@ -668,21 +841,100 @@ public sealed partial class DownloadManager : IDisposable
         {
             for (var hop = 0; ; hop++)
             {
+                var host = current.RequestUri?.Host;
+                if (!string.IsNullOrEmpty(host))
+                {
+                    await _hostLimiter.WaitIfNeededAsync(host, token).ConfigureAwait(false);
+                }
+
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
                 timeout.CancelAfter(options.RequestTimeout);
                 var response = await client.SendAsync(current, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+
+                if (response.StatusCode is (HttpStatusCode)429 or HttpStatusCode.ServiceUnavailable)
+                {
+                    var decision = _hostLimiter.RecordHit(host ?? "", response, hop);
+                    if (decision.ExceededCap)
+                    {
+                        response.Dispose();
+                        var mins = Math.Ceiling(decision.RawDelay.TotalMinutes);
+                        throw new RateLimitExceededException(decision.RawDelay, $"Server rate limit: requested delay of {mins}m exceeds 5-minute cap. Download paused.");
+                    }
+                }
+                else if (response.IsSuccessStatusCode && !string.IsNullOrEmpty(host))
+                {
+                    _hostLimiter.RecordSuccess(host);
+                }
+
                 if (response.StatusCode is not (HttpStatusCode.MovedPermanently or HttpStatusCode.Redirect or HttpStatusCode.SeeOther or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect) || response.Headers.Location == null)
+                {
+                    if (response.StatusCode == HttpStatusCode.Forbidden &&
+                        response.Headers.TryGetValues("Cf-Mitigated", out var cfVals) &&
+                        cfVals.Any(v => v.Contains("challenge", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        response.Dispose();
+                        var cfEx = new HttpRequestException(
+                            $"Cloudflare security check on {host} blocked direct connection. Click 'Open in browser' while logged in so Chrome/Edge captures the direct download link.",
+                            null,
+                            HttpStatusCode.Forbidden);
+                        cfEx.Data["NoRetry"] = true;
+                        throw cfEx;
+                    }
                     return response;
-                var next = new Uri(current.RequestUri!, response.Headers.Location);
+                }
+                var prevUri = current.RequestUri!;
+                var next = new Uri(prevUri, response.Headers.Location);
+                bool isLoginGate = next.AbsolutePath.Contains("/login", StringComparison.OrdinalIgnoreCase)
+                                || next.AbsolutePath.Contains("/signin", StringComparison.OrdinalIgnoreCase)
+                                || next.AbsolutePath.Contains("/sign-in", StringComparison.OrdinalIgnoreCase)
+                                || next.AbsolutePath.Contains("/auth/login", StringComparison.OrdinalIgnoreCase)
+                                || next.Query.Contains("reason=download-auth", StringComparison.OrdinalIgnoreCase);
+                if (isLoginGate)
+                {
+                    response.Dispose();
+                    var authEx = new HttpRequestException(
+                        $"Sign-in required on {prevUri.Host}. Log in on your browser, then click 'Open in browser' to capture the authorized download (or enable 'Send site cookies' in the N&T extension).",
+                        null,
+                        HttpStatusCode.Unauthorized);
+                    authEx.Data["NoRetry"] = true;
+                    throw authEx;
+                }
+                string? redirectedSetCookies = null;
+                bool sameAuthority = next.GetLeftPart(UriPartial.Authority).Equals(prevUri.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase);
+                bool schemeDowngrade = prevUri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) && next.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase);
+                if (sameAuthority && !schemeDowngrade && response.Headers.TryGetValues("Set-Cookie", out var setCookies))
+                {
+                    var pairs = new List<string>();
+                    foreach (var sc in setCookies)
+                    {
+                        if (string.IsNullOrWhiteSpace(sc) || sc.IndexOfAny(['\r', '\n']) >= 0) continue;
+                        var firstSeg = sc.Split(';', 2, StringSplitOptions.TrimEntries)[0];
+                        if (firstSeg.Contains('=')) pairs.Add(firstSeg);
+                    }
+                    if (pairs.Count > 0) redirectedSetCookies = string.Join("; ", pairs);
+                }
                 response.Dispose();
                 if (hop >= 9 || next.Scheme is not ("http" or "https")) throw new HttpRequestException("Invalid redirect or redirect limit exceeded.");
                 var redirected = new HttpRequestMessage(request.Method, next);
-                foreach (var header in request.Headers)
+                foreach (var header in current.Headers)
                 {
-                    // Cookies captured by Chrome belong to the original origin only.
-                    if (header.Key.Equals("Cookie", StringComparison.OrdinalIgnoreCase) &&
-                        !next.GetLeftPart(UriPartial.Authority).Equals(request.RequestUri!.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!sameAuthority && (header.Key.Equals("Cookie", StringComparison.OrdinalIgnoreCase) ||
+                                           header.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase) ||
+                                           header.Key.Equals("Proxy-Authorization", StringComparison.OrdinalIgnoreCase)))
+                        continue;
+                    if (schemeDowngrade && (header.Key.Equals("Referer", StringComparison.OrdinalIgnoreCase) ||
+                                            header.Key.Equals("Origin", StringComparison.OrdinalIgnoreCase) ||
+                                            header.Key.Equals("Cookie", StringComparison.OrdinalIgnoreCase) ||
+                                            header.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase)))
+                        continue;
                     redirected.Headers.TryAddWithoutValidation(header.Key, header.Value);
+                }
+                if (redirectedSetCookies is not null)
+                {
+                    string existingCk = redirected.Headers.TryGetValues("Cookie", out var curCks) ? string.Join("; ", curCks) : "";
+                    string combined = string.IsNullOrWhiteSpace(existingCk) ? redirectedSetCookies : $"{existingCk}; {redirectedSetCookies}";
+                    redirected.Headers.Remove("Cookie");
+                    redirected.Headers.TryAddWithoutValidation("Cookie", combined);
                 }
                 if (current != request) current.Dispose();
                 current = redirected;
@@ -691,8 +943,74 @@ public sealed partial class DownloadManager : IDisposable
         finally { if (current != request) current.Dispose(); }
     }
 
+    private static bool ShouldResolveHostPage(Work w, string activeUrl, Uri uri)
+    {
+        if (w.HosterDirectUrl is not null || IsMega(w) || !HostLinkResolver.CanResolve(uri))
+            return false;
+        string host = uri.Host;
+        string path = uri.AbsolutePath;
+        if (host.EndsWith("datanodes.to", StringComparison.OrdinalIgnoreCase) && path.StartsWith("/d/", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (host.EndsWith("fuckingfast.co", StringComparison.OrdinalIgnoreCase) && path.StartsWith("/dl/", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (host.StartsWith("download", StringComparison.OrdinalIgnoreCase) && host.EndsWith("mediafire.com", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (host.EndsWith("pixeldrain.com", StringComparison.OrdinalIgnoreCase) && path.StartsWith("/api/file/", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (host.EndsWith("github.com", StringComparison.OrdinalIgnoreCase) && path.Contains("/releases/download/", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (host.Contains("dropbox.com", StringComparison.OrdinalIgnoreCase) && uri.Query.Contains("dl=1", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (host.EndsWith("googleusercontent.com", StringComparison.OrdinalIgnoreCase) || host.Equals("drive.usercontent.google.com", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if ((host.EndsWith("civitai.com", StringComparison.OrdinalIgnoreCase) || host.EndsWith("civitai.red", StringComparison.OrdinalIgnoreCase)) &&
+            path.StartsWith("/api/download/", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (host.EndsWith("gofile.io", StringComparison.OrdinalIgnoreCase) && !host.Equals("gofile.io", StringComparison.OrdinalIgnoreCase) && !host.Equals("www.gofile.io", StringComparison.OrdinalIgnoreCase))
+            return false;
+        return !string.IsNullOrWhiteSpace(activeUrl);
+    }
+
+    private async Task EnsureHostResolvedAsync(Work w, CancellationToken token)
+    {
+        string activeUrl = ActiveRequestUrl(w);
+        if (!Uri.TryCreate(activeUrl, UriKind.Absolute, out var uri) || !ShouldResolveHostPage(w, activeUrl, uri))
+            return;
+
+        var resolved = await HostLinkResolver.ProbeAsync(activeUrl, client, token).ConfigureAwait(false);
+        if (resolved.Status == LinkStatus.Online && !string.IsNullOrWhiteSpace(resolved.DirectUrl))
+        {
+            w.HosterDirectUrl = resolved.DirectUrl;
+            w.HosterCookie = resolved.ExtraHeaders is not null && resolved.ExtraHeaders.TryGetValue("Cookie", out var hck)
+                ? hck
+                : null;
+            return;
+        }
+
+        if (resolved.Status == LinkStatus.Offline)
+        {
+            var offEx = new HttpRequestException(resolved.Error ?? $"File not found on {resolved.ProviderName ?? uri.Host} (404 Not Found).", null, HttpStatusCode.NotFound);
+            offEx.Data["NoRetry"] = true;
+            throw offEx;
+        }
+
+        if (resolved.Status == LinkStatus.Cooldown)
+        {
+            throw new RateLimitExceededException(resolved.RetryAfter ?? TimeSpan.FromSeconds(60), resolved.Error ?? $"{resolved.ProviderName ?? uri.Host} rate limit exceeded.");
+        }
+
+        string hostLabel = string.IsNullOrWhiteSpace(resolved.ProviderName) ? uri.Host : resolved.ProviderName;
+        var chalEx = new HttpRequestException(
+            $"Host protection (Cloudflare / anti-bot check) prevented direct download from {hostLabel}. Open this link in your browser so the N&T extension captures the direct download, or try a mirror / Debrid.",
+            null,
+            HttpStatusCode.Forbidden);
+        chalEx.Data["NoRetry"] = true;
+        throw chalEx;
+    }
+
     private async Task<Probe> ProbeAsync(Work w, CancellationToken token)
     {
+        await EnsureHostResolvedAsync(w, token).ConfigureAwait(false);
         using var request = Request(w);
         request.Headers.Range = new RangeHeaderValue(0, 0);
         using var response = await SendAsync(request, token).ConfigureAwait(false);
@@ -791,13 +1109,13 @@ public sealed partial class DownloadManager : IDisposable
             response.Content.Headers.ContentEncoding.Any(e => !e.Equals("identity", StringComparison.OrdinalIgnoreCase)) ||
             (probe.ETag != null ? response.Headers.ETag?.ToString() != probe.ETag : response.Content.Headers.LastModified != probe.Modified))
             throw new RangeRejectedException();
-        using var input = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
-        await using var output = new FileStream(PartFile(w, segment.PartId!.Value), FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read, 1, FileOptions.Asynchronous);
-        output.SetLength(segment.Done); output.Position = segment.Done;
         int chunkSize = segment.Length > 10 * 1024 * 1024 ? 131072 : 65536;
         var buffer = ArrayPool<byte>.Shared.Rent(chunkSize);
         try
         {
+            using var input = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+            await using var output = new FileStream(PartFile(w, segment.PartId!.Value), FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read, 1, FileOptions.Asynchronous);
+            output.SetLength(segment.Done); output.Position = segment.Done;
             while (segment.Done < segment.Length)
             {
                 var read = await ReadAsync(input, buffer.AsMemory(0, (int)Math.Min(chunkSize, segment.Length - segment.Done)), token).ConfigureAwait(false);
@@ -841,12 +1159,12 @@ public sealed partial class DownloadManager : IDisposable
             w.Segments = new List<Segment> { segment }; w.Total = length ?? 0;
             w.ETag = null; w.Modified = null; UpdateProgressLocked(w);
         }
-        using var input = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
-        await using var output = new FileStream(PartFile(w, 0), FileMode.Create, FileAccess.Write, FileShare.Read, 1, FileOptions.Asynchronous);
         int chunkSize = (length != null && length.Value > 10 * 1024 * 1024) ? 131072 : 65536;
         var buffer = ArrayPool<byte>.Shared.Rent(chunkSize);
         try
         {
+            using var input = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+            await using var output = new FileStream(PartFile(w, 0), FileMode.Create, FileAccess.Write, FileShare.Read, 1, FileOptions.Asynchronous);
             while (true)
             {
                 var read = await ReadAsync(input, buffer.AsMemory(0, chunkSize), token).ConfigureAwait(false);
@@ -896,13 +1214,146 @@ public sealed partial class DownloadManager : IDisposable
 
     private static bool IsYoutube(Work w)
     {
-        var url = w.ResolvedUrl ?? w.Request.Url;
-        if (IsYoutubeUrl(url)) return true;
-        if (!string.IsNullOrWhiteSpace(w.Request.Referer) && IsYoutubeUrl(w.Request.Referer)) return true;
-        return false;
+        var url = w.ResolvedUrl ?? ActiveRequestUrl(w);
+        return IsYoutubeUrl(url);
     }
 
-    private static bool IsYoutubeUrl(string? url)
+    private static bool IsMega(Work w)
+    {
+        var raw = ActiveRequestUrl(w);
+        return Uri.TryCreate(raw, UriKind.Absolute, out var uri) && MegaCryptoHelper.TryParseUrl(uri, out bool isFolder, out _, out _) && !isFolder;
+    }
+
+    private async Task DownloadMegaAsync(Work w, CancellationToken token)
+    {
+        var rawUrl = ActiveRequestUrl(w);
+        var uri = new Uri(rawUrl);
+        if (!MegaCryptoHelper.TryParseUrl(uri, out bool isFolder, out var id, out var rawKey) || isFolder)
+            throw new InvalidOperationException("Only individual Mega.nz file links are supported for direct decryption.");
+
+        bool allowLoopback = IPAddress.TryParse(uri.Host.Trim('[', ']'), out var literal) && IPAddress.IsLoopback(literal);
+        string apiOrigin = allowLoopback ? uri.GetLeftPart(UriPartial.Authority) : "https://g.api.mega.co.nz";
+        var (aesKey, nonce, expectedMetaMac) = MegaCryptoHelper.UnfoldFileKey(rawKey);
+
+        using var apiReq = new HttpRequestMessage(HttpMethod.Post, $"{apiOrigin}/cs");
+        apiReq.Content = new StringContent(JsonSerializer.Serialize(new[] { new { a = "g", g = 1, p = id } }), Encoding.UTF8, "application/json");
+        using var apiResp = await SendAsync(apiReq, token).ConfigureAwait(false);
+        var apiJson = await SsrfHttpGuard.ReadBoundedStringAsync(apiResp, 524288, token).ConfigureAwait(false);
+
+        string downloadUrl;
+        long totalSize;
+        string? encAttrB64;
+        using (var doc = JsonDocument.Parse(apiJson))
+        {
+            if (doc.RootElement.ValueKind != JsonValueKind.Array || doc.RootElement.GetArrayLength() == 0)
+                throw new IOException("Invalid Mega API response.");
+            var item = doc.RootElement[0];
+            if (item.ValueKind == JsonValueKind.Number)
+            {
+                int code = item.GetInt32();
+                throw new HttpRequestException($"Mega API error {code}.", null, code is -3 or -18 ? HttpStatusCode.TooManyRequests : HttpStatusCode.Gone);
+            }
+            downloadUrl = item.TryGetProperty("g", out var gp) ? (gp.GetString() ?? "") : "";
+            totalSize = item.TryGetProperty("s", out var sp) && sp.TryGetInt64(out var s) ? s : 0;
+            encAttrB64 = item.TryGetProperty("at", out var ap) ? ap.GetString() : null;
+        }
+
+        if (!Uri.TryCreate(downloadUrl, UriKind.Absolute, out var dlUri) || !SsrfHttpGuard.IsAllowedRemoteUri(dlUri, allowLoopback))
+            throw new IOException("Mega returned an invalid or unsafe download endpoint.");
+
+        string? decName = null;
+        if (!string.IsNullOrEmpty(encAttrB64) && MegaCryptoHelper.TryDecodeBase64Url(encAttrB64, out var attrBytes))
+        {
+            decName = MegaCryptoHelper.TryDecryptAttributeName(attrBytes, aesKey);
+        }
+
+        string partDir;
+        string outputFile;
+        lock (gate)
+        {
+            w.Streaming = true;
+            if (!string.IsNullOrWhiteSpace(decName) && w.Request.AutoName)
+            {
+                var safe = DownloadFileNames.Sanitize(decName);
+                var oldDir = Path.GetDirectoryName(w.Job.FilePath) ?? downloads;
+                var resolved = AvailableName(safe, w, oldDir);
+                w.Job.FileName = resolved;
+                w.Job.FilePath = Path.Combine(oldDir, resolved);
+            }
+            w.Total = totalSize;
+            w.Segments = [new Segment { PartId = 0, Start = 0, Length = totalSize, Done = 0, Active = true }];
+            UpdateProgressLocked(w);
+            partDir = PartDirectory(w);
+            outputFile = PartFile(w, 0);
+        }
+        Notify();
+
+        Directory.CreateDirectory(partDir);
+        if (File.Exists(outputFile)) try { File.Delete(outputFile); } catch { }
+
+        var chunks = MegaCryptoHelper.ComputeChunks(totalSize);
+        var chunkMacs = new List<byte[]>(chunks.Count);
+        try
+        {
+            await using (var fs = new FileStream(outputFile, FileMode.Create, FileAccess.Write, FileShare.None, 65536, FileOptions.Asynchronous | FileOptions.SequentialScan))
+            {
+                long written = 0;
+                foreach (var (offset, len) in chunks)
+                {
+                    token.ThrowIfCancellationRequested();
+                    using var chunkReq = Request(w, $"{dlUri.AbsoluteUri.TrimEnd('/')}/{offset}-{offset + len - 1}");
+                    using var chunkResp = await SendAsync(chunkReq, token).ConfigureAwait(false);
+                    if (chunkResp.StatusCode == (HttpStatusCode)509)
+                        throw new HttpRequestException("Mega bandwidth limit exceeded (509).", null, (HttpStatusCode)509);
+                    chunkResp.EnsureSuccessStatusCode();
+
+                    var cipher = new byte[len];
+                    int filled = 0;
+                    await using (var rs = await chunkResp.Content.ReadAsStreamAsync(token).ConfigureAwait(false))
+                    {
+                        while (filled < len)
+                        {
+                            int n = await ReadAsync(rs, cipher.AsMemory(filled, len - filled), token).ConfigureAwait(false);
+                            if (n == 0) throw new IOException("Unexpected end of Mega chunk stream.");
+                            filled += n;
+                        }
+                    }
+
+                    var plain = new byte[len];
+                    var mac = MegaCryptoHelper.DecryptChunk(cipher, offset, aesKey, nonce, plain);
+                    chunkMacs.Add(mac);
+                    await ThrottleAsync(w, len, token).ConfigureAwait(false);
+                    await fs.WriteAsync(plain.AsMemory(0, len), token).ConfigureAwait(false);
+                    written += len;
+
+                    lock (gate)
+                    {
+                        if (w.Segments.Count > 0) w.Segments[0].Done = written;
+                        w.Job.DownloadedBytes = written;
+                        DebounceSaveLocked(TimeSpan.FromSeconds(1));
+                    }
+                    Notify();
+                }
+                await fs.FlushAsync(token).ConfigureAwait(false);
+            }
+
+            if (rawKey.Length == 32 && !MegaCryptoHelper.VerifyMetaMac(chunkMacs, aesKey, expectedMetaMac))
+            {
+                try { File.Delete(outputFile); } catch { }
+                throw new IntegrityMismatchException("Mega decryption integrity check (Meta-MAC) failed.");
+            }
+        }
+        finally
+        {
+            lock (gate)
+            {
+                w.Streaming = false;
+                if (w.Segments.Count > 0) w.Segments[0].Active = false;
+            }
+        }
+    }
+
+    public static bool IsYoutubeUrl(string? url)
     {
         if (string.IsNullOrWhiteSpace(url)) return false;
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return false;
@@ -911,15 +1362,14 @@ public sealed partial class DownloadManager : IDisposable
     }
 
     private static string? _cachedYtDlp;
-    private static bool _ytDlpSearched;
     private static readonly object _ytDlpLock = new();
 
-    private static string? FindYtDlp()
+    public static string? FindYtDlp()
     {
         lock (_ytDlpLock)
         {
-            if (_ytDlpSearched) return _cachedYtDlp;
-            _ytDlpSearched = true;
+            if (_cachedYtDlp != null && File.Exists(_cachedYtDlp)) return _cachedYtDlp;
+            _cachedYtDlp = null;
 
             var exeName = OperatingSystem.IsWindows() ? "yt-dlp.exe" : "yt-dlp";
             var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -970,31 +1420,58 @@ public sealed partial class DownloadManager : IDisposable
 
         var ffmpeg = FindFfmpeg();
 
-        Directory.CreateDirectory(PartDirectory(w));
-        var outputFile = PartFile(w, 0);
-        if (File.Exists(outputFile))
+        var rawTargetUrl = w.ResolvedUrl ?? w.Request.Url;
+
+        var formatOptions = YtDlpFormatHelper.GetFormatOptions(w.Request.Quality, rawTargetUrl);
+
+        if (formatOptions.RequiresFfmpeg && formatOptions.IsExtractAudioMp3 && string.IsNullOrEmpty(ffmpeg))
         {
-            try { File.Delete(outputFile); } catch { }
+            throw new InvalidOperationException("FFmpeg was not found. Please install FFmpeg to convert YouTube audio to MP3.");
         }
 
+        string partDir;
+        string outputFile;
         lock (gate)
         {
             w.Streaming = true;
             var ext = Path.GetExtension(w.Job.FileName);
-            if (!ext.Equals(".mp4", StringComparison.OrdinalIgnoreCase))
+            if (!ext.Equals(formatOptions.TargetExtension, StringComparison.OrdinalIgnoreCase))
             {
-                var newName = Path.ChangeExtension(w.Job.FileName, ".mp4");
-                var dir = Path.GetDirectoryName(w.Job.FilePath) ?? downloads;
-                w.Job.FileName = newName;
-                w.Job.FilePath = Path.Combine(dir, newName);
+                var newName = Path.ChangeExtension(w.Job.FileName, formatOptions.TargetExtension);
+                var oldDirectory = Path.GetDirectoryName(w.Job.FilePath) ?? downloads;
+                var autoDirectory = Path.GetFullPath(pathResolver?.Invoke(w.Job.FileName) ?? downloads);
+                var dir = w.Request.TargetDirectory is not null
+                    ? oldDirectory
+                    : Path.GetFullPath(oldDirectory).TrimEnd(Path.DirectorySeparatorChar).Equals(autoDirectory.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase)
+                        ? (pathResolver?.Invoke(newName) ?? downloads)
+                        : oldDirectory;
+                var resolvedName = AvailableName(newName, w, dir);
+                w.Job.FileName = resolvedName;
+                w.Job.FilePath = Path.Combine(dir, resolvedName);
+                try { SaveLocked(); } catch (Exception ex) { LastPersistenceError = ex.Message; }
             }
             w.Total = 0;
             w.ETag = null;
             w.Modified = null;
             w.Segments = new List<Segment> { new Segment { PartId = 0, Length = 0, Done = 0, Active = true } };
             UpdateProgressLocked(w);
+            partDir = PartDirectory(w);
+            outputFile = PartFile(w, 0);
+        }
+
+        Directory.CreateDirectory(partDir);
+        if (File.Exists(outputFile))
+        {
+            try { File.Delete(outputFile); } catch { }
+        }
+        foreach (var stale in Directory.EnumerateFiles(partDir, "yt_0.*"))
+        {
+            try { File.Delete(stale); } catch { }
         }
         Notify();
+
+        var dlTemplateBase = Path.Combine(partDir, "yt_0");
+        var dlTemplate = dlTemplateBase + ".%(ext)s";
 
         var startInfo = new ProcessStartInfo
         {
@@ -1005,51 +1482,12 @@ public sealed partial class DownloadManager : IDisposable
             RedirectStandardOutput = true
         };
         startInfo.Environment["PYTHONUNBUFFERED"] = "1";
-        startInfo.ArgumentList.Add("--no-playlist");
-        startInfo.ArgumentList.Add("--newline");
-        if (!string.IsNullOrEmpty(ffmpeg))
-        {
-            var ffmpegDir = Path.GetDirectoryName(ffmpeg);
-            if (!string.IsNullOrEmpty(ffmpegDir))
-            {
-                startInfo.ArgumentList.Add("--ffmpeg-location");
-                startInfo.ArgumentList.Add(ffmpegDir);
-            }
-        }
-        var rawTargetUrl = w.ResolvedUrl ?? w.Request.Url;
-        if (!IsYoutubeUrl(rawTargetUrl) && IsYoutubeUrl(w.Request.Referer))
-        {
-            rawTargetUrl = w.Request.Referer!;
-        }
 
-        string ytFormat = "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best";
-        if (rawTargetUrl.Contains("#audio", StringComparison.OrdinalIgnoreCase) || rawTargetUrl.Contains("quality=audio", StringComparison.OrdinalIgnoreCase))
+        var args = YtDlpFormatHelper.BuildArguments(formatOptions, rawTargetUrl, dlTemplate, ffmpeg);
+        foreach (var arg in args)
         {
-            ytFormat = "bestaudio[ext=m4a]/bestaudio/best";
+            startInfo.ArgumentList.Add(arg);
         }
-        else if (rawTargetUrl.Contains("quality=720", StringComparison.OrdinalIgnoreCase))
-        {
-            ytFormat = "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]";
-        }
-        else if (rawTargetUrl.Contains("quality=480", StringComparison.OrdinalIgnoreCase))
-        {
-            ytFormat = "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=480]+bestaudio/best[height<=480]";
-        }
-        else if (rawTargetUrl.Contains("quality=1080", StringComparison.OrdinalIgnoreCase))
-        {
-            ytFormat = "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]";
-        }
-
-        int hashIdx = rawTargetUrl.IndexOf('#');
-        var targetUrl = hashIdx >= 0 ? rawTargetUrl.Substring(0, hashIdx) : rawTargetUrl;
-
-        startInfo.ArgumentList.Add("-f");
-        startInfo.ArgumentList.Add(ytFormat);
-        startInfo.ArgumentList.Add("--merge-output-format");
-        startInfo.ArgumentList.Add("mp4");
-        startInfo.ArgumentList.Add("-o");
-        startInfo.ArgumentList.Add(outputFile);
-        startInfo.ArgumentList.Add(targetUrl);
 
         using var process = new Process { StartInfo = startInfo };
         var stderrLines = new Queue<string>();
@@ -1114,6 +1552,7 @@ public sealed partial class DownloadManager : IDisposable
 
             using var reg = token.Register(() => { try { if (!process.HasExited) process.Kill(true); } catch { } });
             await process.WaitForExitAsync(token).ConfigureAwait(false);
+            process.WaitForExit();
 
             if (process.ExitCode != 0)
             {
@@ -1122,9 +1561,30 @@ public sealed partial class DownloadManager : IDisposable
                 throw new IOException(err);
             }
 
-            if (!File.Exists(outputFile) && File.Exists(outputFile + ".mp4"))
+            if (!File.Exists(outputFile))
             {
-                File.Move(outputFile + ".mp4", outputFile, true);
+                var expectedFile = dlTemplateBase + formatOptions.TargetExtension;
+                if (File.Exists(expectedFile))
+                {
+                    File.Move(expectedFile, outputFile, true);
+                }
+                else if (formatOptions.IsExtractAudioMp3)
+                {
+                    throw new IOException("Audio extraction completed without producing an MP3 file. Verify FFmpeg is installed and accessible.");
+                }
+                else if (File.Exists(dlTemplateBase + ".mp4"))
+                    File.Move(dlTemplateBase + ".mp4", outputFile, true);
+                else if (File.Exists(dlTemplateBase + ".m4a"))
+                    File.Move(dlTemplateBase + ".m4a", outputFile, true);
+                else
+                {
+                    var matched = Directory.EnumerateFiles(partDir, "yt_0.*")
+                        .Where(p => !p.EndsWith(".part", StringComparison.OrdinalIgnoreCase) &&
+                                    !p.EndsWith(".ytdl", StringComparison.OrdinalIgnoreCase) &&
+                                    !p.EndsWith(".temp", StringComparison.OrdinalIgnoreCase))
+                        .FirstOrDefault();
+                    if (matched != null) File.Move(matched, outputFile, true);
+                }
             }
 
             var finalLength = File.Exists(outputFile) ? new FileInfo(outputFile).Length : 0;
@@ -1158,15 +1618,14 @@ public sealed partial class DownloadManager : IDisposable
     }
 
     private static string? _cachedFfmpeg;
-    private static bool _ffmpegSearched;
     private static readonly object _ffmpegLock = new();
 
-    private static string? FindFfmpeg()
+    public static string? FindFfmpeg()
     {
         lock (_ffmpegLock)
         {
-            if (_ffmpegSearched) return _cachedFfmpeg;
-            _ffmpegSearched = true;
+            if (_cachedFfmpeg != null && File.Exists(_cachedFfmpeg)) return _cachedFfmpeg;
+            _cachedFfmpeg = null;
 
             var exeName = OperatingSystem.IsWindows() ? "ffmpeg.exe" : "ffmpeg";
             var pathVar = Environment.GetEnvironmentVariable("PATH");
@@ -1185,11 +1644,16 @@ public sealed partial class DownloadManager : IDisposable
 
             var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             var progFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            var progFilesX86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
             var common = new List<string>
             {
                 Path.Combine(AppDomain.CurrentDomain.BaseDirectory, exeName),
+                Path.Combine(localAppData, "N&T", exeName),
+                Path.Combine(localAppData, "NDM", exeName),
+                Path.Combine(progFiles, "N&T", exeName),
                 Path.Combine(localAppData, "Programs", "ffmpeg", "bin", exeName),
                 Path.Combine(progFiles, "ffmpeg", "bin", exeName),
+                Path.Combine(progFilesX86, "ffmpeg", "bin", exeName),
                 @"C:\ffmpeg\bin\ffmpeg.exe",
                 @"C:\ProgramData\chocolatey\bin\ffmpeg.exe"
             };
@@ -1596,7 +2060,7 @@ public sealed partial class DownloadManager : IDisposable
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardError = true,
-            RedirectStandardOutput = true
+            RedirectStandardOutput = false
         };
         startInfo.ArgumentList.Add("-y");
         startInfo.ArgumentList.Add("-allowed_extensions");
@@ -1671,7 +2135,7 @@ public sealed partial class DownloadManager : IDisposable
                     UseShellExecute = false,
                     CreateNoWindow = true,
                     RedirectStandardError = true,
-                    RedirectStandardOutput = true
+                    RedirectStandardOutput = false
                 };
                 fallbackInfo.ArgumentList.Add("-y");
                 fallbackInfo.ArgumentList.Add("-i");
@@ -1769,7 +2233,7 @@ public sealed partial class DownloadManager : IDisposable
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardError = true,
-            RedirectStandardOutput = true
+            RedirectStandardOutput = false
         };
 
         startInfo.ArgumentList.Add("-y");
@@ -1781,7 +2245,7 @@ public sealed partial class DownloadManager : IDisposable
             startInfo.ArgumentList.Add(headerBuilder.ToString());
         }
         startInfo.ArgumentList.Add("-protocol_whitelist");
-        startInfo.ArgumentList.Add("file,http,https,tcp,tls,crypto,hls");
+        startInfo.ArgumentList.Add("http,https,tcp,tls,crypto,hls");
         startInfo.ArgumentList.Add("-reconnect");
         startInfo.ArgumentList.Add("1");
         startInfo.ArgumentList.Add("-reconnect_streamed");
@@ -1950,11 +2414,13 @@ public sealed partial class DownloadManager : IDisposable
 
     private async Task<int> ReadAsync(Stream stream, Memory<byte> buffer, CancellationToken token)
     {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeoutCts.CancelAfter(options.RequestTimeout);
         try
         {
-            return await stream.ReadAsync(buffer, token).AsTask().WaitAsync(options.RequestTimeout, token).ConfigureAwait(false);
+            return await stream.ReadAsync(buffer, timeoutCts.Token).ConfigureAwait(false);
         }
-        catch (TimeoutException ex)
+        catch (OperationCanceledException ex) when (!token.IsCancellationRequested && timeoutCts.IsCancellationRequested)
         {
             throw new IOException("The network read operation timed out.", ex);
         }
@@ -2039,9 +2505,12 @@ public sealed partial class DownloadManager : IDisposable
                     })
                 : null;
 
+            if (w.Segments.Any(s => s.Done != s.Length))
+                throw new IOException("Incomplete segment cannot be published.");
+
             var parts = w.Segments.Where(s => s.PartId != null).Select(s => PartFile(w, s.PartId!.Value)).Distinct().ToArray();
-            bool singlePartSource = (parts.Length == 1 && File.Exists(parts[0])) ||
-                                   (parts.Length > 1 && File.Exists(parts[0]) && !File.Exists(parts[1]));
+            bool singlePartSource = parts.Length > 0 && File.Exists(parts[0]) &&
+                                   (w.Segments.Count == 1 || w.Segments.Skip(1).All(s => s.Length == 0 && s.Done == 0));
 
             if (!singlePartSource || (parts.Length > 0 && !string.Equals(Path.GetPathRoot(parts[0]), Path.GetPathRoot(staging), StringComparison.OrdinalIgnoreCase)))
             {
@@ -2071,7 +2540,7 @@ public sealed partial class DownloadManager : IDisposable
                             catch (IOException) { /* If disk is tight, avoid failing early; let file grow dynamically as parts are freed */ }
                         }
 
-                        if (parts.Length > 1 && !File.Exists(parts[1]) && File.Exists(parts[0]))
+                        if (singlePartSource)
                         {
                             await using var input = new FileStream(parts[0], FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.Asynchronous | FileOptions.SequentialScan);
                             int read;
@@ -2090,6 +2559,7 @@ public sealed partial class DownloadManager : IDisposable
                             {
                                 var s = w.Segments[i];
                                 if (s.Done != s.Length) throw new IOException("Incomplete segment cannot be published.");
+                                if (s.Length == 0) continue;
                                 var partPath = PartFile(w, s.PartId!.Value);
                                 await using (var input = new FileStream(partPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.Asynchronous | FileOptions.SequentialScan))
                                 {
@@ -2140,6 +2610,15 @@ public sealed partial class DownloadManager : IDisposable
                 string expectedClean = w.Request.ExpectedHash.Trim().ToLowerInvariant();
                 if (!string.Equals(actualHash, expectedClean, StringComparison.OrdinalIgnoreCase))
                 {
+                    if (HasRemainingMirrors(w))
+                    {
+                        lock (gate)
+                        {
+                            w.Job.IsAssembling = false;
+                            w.ChecksumVerified = false;
+                        }
+                        throw new IntegrityMismatchException($"Integrity check failed: expected {expectedClean}, got {actualHash}");
+                    }
                     lock (gate)
                     {
                         w.Job.IsAssembling = false;
@@ -2339,6 +2818,15 @@ public sealed partial class DownloadManager : IDisposable
         if (!Uri.TryCreate(request.Url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")) throw new ArgumentException("Only absolute HTTP(S) URLs are supported.");
         if (request.Referer != null && (!Uri.TryCreate(request.Referer, UriKind.Absolute, out var referer) || referer.Scheme is not ("http" or "https"))) throw new ArgumentException("Invalid HTTP(S) referer.");
         if ((request.Cookie?.IndexOfAny(new[] { '\r', '\n' }) ?? -1) >= 0 || (request.Referer?.IndexOfAny(new[] { '\r', '\n' }) ?? -1) >= 0) throw new ArgumentException("Header values cannot contain newlines.");
+        if (request.MirrorUrls is { Count: > 0 } mirrors)
+        {
+            if (mirrors.Count > 20) throw new ArgumentException("Too many mirror URLs (maximum 20).");
+            foreach (var m in mirrors)
+            {
+                if (!Uri.TryCreate(m, UriKind.Absolute, out var mu) || mu.Scheme is not ("http" or "https") || !string.IsNullOrEmpty(mu.UserInfo))
+                    throw new ArgumentException("Each mirror URL must be a clean HTTP(S) link without embedded credentials.");
+            }
+        }
     }
     private void DebounceSaveLocked(TimeSpan minInterval)
     {
@@ -2357,7 +2845,9 @@ public sealed partial class DownloadManager : IDisposable
             Id = w.Job.Id, Request = w.Request, FileName = w.Job.FileName, Status = w.Job.Status,
             Total = w.Total, ETag = w.ETag, Modified = w.Modified, ResolvedUrl = w.ResolvedUrl, Segments = w.Segments,
             ScheduledAt = w.Job.ScheduledAt, Error = w.Job.Error, SpeedLimit = w.SpeedLimit,
-            FilePath = w.Job.FilePath, AddedAt = w.Job.AddedAt, ChecksumVerified = w.ChecksumVerified
+            FilePath = w.Job.FilePath, AddedAt = w.Job.AddedAt, ChecksumVerified = w.ChecksumVerified,
+            ActiveMirrorIndex = w.ActiveMirrorIndex, ExpectedMirrorLength = w.ExpectedMirrorLength,
+            QueueId = w.Job.QueueId
         }).ToArray();
         var temporary = queuePath + ".tmp";
         try
@@ -2375,36 +2865,41 @@ public sealed partial class DownloadManager : IDisposable
     }
     private void Restore()
     {
-        if (!File.Exists(queuePath)) return;
-        SavedWork[] records;
-        try { records = JsonSerializer.Deserialize<SavedWork[]>(File.ReadAllText(queuePath)) ?? throw new JsonException("Empty queue."); }
-        catch (JsonException ex) { throw new InvalidDataException("queue.json is corrupt; preserve or repair it before reopening the queue.", ex); }
-        foreach (var r in records)
+        if (File.Exists(queuePath))
         {
-            if (!Guid.TryParseExact(r.Id, "N", out _) || jobs.Any(w => w.Job.Id == r.Id) || r.Request == null || r.Total < 0 || r.Segments == null || r.Segments.Count > MaximumShards) throw new InvalidDataException("Invalid saved queue entry.");
-            // Old queues used ordered index part files. Preserve those ids before any sort/split.
-            if (r.Segments.All(s => s.PartId == null))
-                for (var i = 0; i < r.Segments.Count; i++) r.Segments[i].PartId = i;
-            ValidateRequest(r.Request);
-            var name = DownloadFileNames.Sanitize(r.FileName);
-            var status = r.Status is "Downloading" or "Queued" ? "Paused" : r.Status;
-            if (status is not ("Paused" or "Scheduled" or "Completed" or "Failed")) status = "Paused";
-            var w = new Work
+            SavedWork[] records;
+            try { records = JsonSerializer.Deserialize<SavedWork[]>(File.ReadAllText(queuePath)) ?? throw new JsonException("Empty queue."); }
+            catch (JsonException ex) { throw new InvalidDataException("queue.json is corrupt; preserve or repair it before reopening the queue.", ex); }
+            foreach (var r in records)
             {
-                Request = r.Request, Total = r.Total, ETag = r.ETag, Modified = r.Modified,
-                Segments = r.Segments, ResolvedUrl = r.ResolvedUrl, SpeedLimit = r.SpeedLimit is > 0 ? r.SpeedLimit : null,
-                ChecksumVerified = r.ChecksumVerified,
-                Job = new DownloadJob { Id = r.Id, Url = r.Request.Url, FileName = name, FilePath = SavedPath(r.FilePath, name) ?? Path.Combine(downloads, name), Status = status, ScheduledAt = r.ScheduledAt, Error = r.Error, Referer = r.Request.Referer, AddedAt = r.AddedAt }
-            };
-            if (status == "Completed") { w.Job.TotalBytes = w.Job.DownloadedBytes = r.Total; }
-            else
-            {
-                bool isHlsJob = IsHls(w, null) || File.Exists(Path.Combine(PartDirectory(w), "manifest.json"));
-                if (!isHlsJob && !ValidSegments(w)) { DeletePartial(w); w.Segments.Clear(); w.Total = 0; }
-                UpdateProgressLocked(w);
+                if (!Guid.TryParseExact(r.Id, "N", out _) || jobs.Any(w => w.Job.Id == r.Id) || r.Request == null || r.Total < 0 || r.Segments == null || r.Segments.Count > MaximumShards) throw new InvalidDataException("Invalid saved queue entry.");
+                // Old queues used ordered index part files. Preserve those ids before any sort/split.
+                if (r.Segments.All(s => s.PartId == null))
+                    for (var i = 0; i < r.Segments.Count; i++) r.Segments[i].PartId = i;
+                ValidateRequest(r.Request);
+                var name = DownloadFileNames.Sanitize(r.FileName);
+                var status = r.Status is "Downloading" or "Queued" ? "Paused" : r.Status;
+                if (status is not ("Paused" or "Scheduled" or "Completed" or "Failed")) status = "Paused";
+                var w = new Work
+                {
+                    Request = r.Request, Total = r.Total, ETag = r.ETag, Modified = r.Modified,
+                    Segments = r.Segments, ResolvedUrl = r.ResolvedUrl, SpeedLimit = r.SpeedLimit is > 0 ? r.SpeedLimit : null,
+                    ChecksumVerified = r.ChecksumVerified,
+                    ActiveMirrorIndex = r.ActiveMirrorIndex,
+                    ExpectedMirrorLength = r.ExpectedMirrorLength,
+                    Job = new DownloadJob { Id = r.Id, Url = r.Request.Url, FileName = name, FilePath = SavedPath(r.FilePath, name) ?? Path.Combine(downloads, name), Status = status, ScheduledAt = r.ScheduledAt, Error = r.Error, Referer = r.Request.Referer, AddedAt = r.AddedAt, PackageId = r.Request.PackageId, PackageName = r.Request.PackageName, QueueId = r.QueueId ?? r.Request.QueueId, MirrorUrls = r.Request.MirrorUrls, ActiveMirrorIndex = r.ActiveMirrorIndex }
+                };
+                if (status == "Completed") { w.Job.TotalBytes = w.Job.DownloadedBytes = r.Total; }
+                else
+                {
+                    bool isHlsJob = IsHls(w, null) || File.Exists(Path.Combine(PartDirectory(w), "manifest.json"));
+                    if (!isHlsJob && !ValidSegments(w)) { DeletePartial(w); w.Segments.Clear(); w.Total = 0; }
+                    UpdateProgressLocked(w);
+                }
+                jobs.Add(w);
             }
-            jobs.Add(w);
         }
+        RestoreQueuesLocked();
     }
     /// <summary>A saved path is trusted only when it is complete and still ends in the job's own file name.</summary>
     private static string? SavedPath(string? saved, string name) =>
@@ -2440,6 +2935,8 @@ public sealed partial class DownloadManager : IDisposable
 
     private sealed record Probe(bool Ranges, long Length, string? ETag, DateTimeOffset? Modified, string ResolvedUrl, NameProbeResult? Description = null);
     private sealed class RangeRejectedException : IOException { public RangeRejectedException() : base("Server rejected or changed a byte range.") { } }
+    private sealed class IntegrityMismatchException : IOException { public IntegrityMismatchException(string msg) : base(msg) { } }
+    private sealed class MirrorMismatchException : IOException { public MirrorMismatchException(string msg) : base(msg) { } }
     private sealed class Work
     {
         public DownloadJob Job { get; set; } = new();
@@ -2447,6 +2944,8 @@ public sealed partial class DownloadManager : IDisposable
         public long Total { get; set; }
         public string? ETag { get; set; }
         public string? ResolvedUrl { get; set; }
+        public string? HosterDirectUrl { get; set; }
+        public string? HosterCookie { get; set; }
         public DateTimeOffset? Modified { get; set; }
         public List<Segment> Segments { get; set; } = new();
         public long? SpeedLimit { get; set; }
@@ -2458,8 +2957,11 @@ public sealed partial class DownloadManager : IDisposable
         public bool Removed;
         public long SampleAt;
         public long SampleBytes;
-        public bool HasSpeedSample, Probing, Streaming;
+        public bool HasSpeedSample, Probing, Streaming, BypassQueueHold;
         public bool? ChecksumVerified { get; set; }
+        public int ActiveMirrorIndex { get; set; }
+        public long ExpectedMirrorLength { get; set; }
+        public string? QueueId { get; set; }
     }
     private sealed class Segment
     {
@@ -2487,5 +2989,8 @@ public sealed partial class DownloadManager : IDisposable
         public string? FilePath { get; set; }
         public DateTimeOffset? AddedAt { get; set; }
         public bool? ChecksumVerified { get; set; }
+        public int ActiveMirrorIndex { get; set; }
+        public long ExpectedMirrorLength { get; set; }
+        public string? QueueId { get; set; }
     }
 }

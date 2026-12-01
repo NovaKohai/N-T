@@ -16,6 +16,7 @@ The app tries the Cloudflare endpoint first (`UpdateChecker.DefaultCloudflareApi
 | `GET /version.json` | Same document. |
 | `GET /repos/NovaKohai/N-T/releases/latest` | Same document, so the client can use the GitHub API shape unchanged. |
 | `GET /updates/*.msi` | Redirect to `MSI_URL` when the variable is set; otherwise a static asset, if present. |
+| `POST /api/feedback` | Accepts bug reports + PNG/JPEG screenshots (max 4 MiB) and forwards them directly to support WhatsApp (`+20 1020516561`) via Worker secrets. |
 | Everything else in `public/` | Served as a static asset (landing page, checksums, `updates/version.json`). |
 
 The release document is GitHub's "latest release" JSON shape:
@@ -92,3 +93,31 @@ So the full release flow is:
    configured URL keeps working until then).
 
 Steps 2 and 3 can also be done manually: `build.ps1`, `build-installer.ps1`, `npx wrangler deploy`.
+
+---
+
+## Direct WhatsApp Bug Report Secrets (`/api/feedback`)
+
+`FeedbackWindow` submits reports with an optional PNG screenshot to `POST /api/feedback`. Store credentials exclusively as **Cloudflare Worker Secrets** (never in client code):
+
+Option A — **Meta WhatsApp Cloud API** (uploads image media and sends directly):
+
+```powershell
+npx wrangler secret put WA_ACCESS_TOKEN
+npx wrangler secret put WA_PHONE_NUMBER_ID
+# Optional (defaults to 201020516561):
+npx wrangler secret put WA_TARGET_NUMBER
+# Optional approved utility template name + language if messaging outside the 24h window:
+npx wrangler secret put WA_TEMPLATE_NAME
+npx wrangler secret put WA_TEMPLATE_LANG
+```
+
+Option B — **Generic HTTPS WhatsApp Webhook** (Twilio, Ultramsg, GreenAPI, Evolution API, or n8n):
+
+```powershell
+npx wrangler secret put FEEDBACK_WEBHOOK_URL
+# Optional bearer token:
+npx wrangler secret put FEEDBACK_WEBHOOK_SECRET
+```
+
+When neither provider is configured, `/api/feedback` responds with HTTP `503` (`feedback_not_configured`) and N&T automatically copies the screenshot to the clipboard, saves a local copy, and opens `https://wa.me/201020516561?text=...` so the user can paste and send immediately.

@@ -28,9 +28,15 @@ public sealed class ClipboardMonitor : IDisposable
     private bool _listening;
     private string? _lastHandledUrl;
     private string? _ignoredText;
+    private System.Windows.Threading.DispatcherTimer? _multiDebounceTimer;
+    private IReadOnlyList<string>? _pendingMultiUrls;
 
     /// <summary>Raised on the UI thread when a downloadable link is captured from clipboard.</summary>
     public event Action<string, bool>? DownloadableLinkDetected;
+    /// <summary>Raised on the UI thread (debounced) when multiple links are copied while opt-in is active.</summary>
+    public event Action<IReadOnlyList<string>>? MultipleLinksDetected;
+    /// <summary>Callback deciding whether multi-link clipboard notifications are active.</summary>
+    public Func<bool>? IsMultiLinkEnabled { get; set; }
 
     /// <summary>Whether clipboard monitoring is currently active.</summary>
     public bool IsEnabled { get; set; } = true;
@@ -105,6 +111,26 @@ public sealed class ClipboardMonitor : IDisposable
             if (string.Equals(trimmed, _lastHandledUrl, StringComparison.Ordinal))
                 return;
 
+            if (IsMultiLinkEnabled?.Invoke() == true)
+            {
+                var multi = LinkGrabberService.ExtractUrlsFromText(trimmed);
+                if (multi.Count >= 2)
+                {
+                    _lastHandledUrl = trimmed;
+                    _multiDebounceTimer?.Stop();
+                    _pendingMultiUrls = multi;
+                    _multiDebounceTimer ??= new System.Windows.Threading.DispatcherTimer(TimeSpan.FromMilliseconds(350), System.Windows.Threading.DispatcherPriority.Background, (_, _) =>
+                    {
+                        _multiDebounceTimer?.Stop();
+                        var pending = _pendingMultiUrls;
+                        _pendingMultiUrls = null;
+                        if (pending is { Count: >= 2 }) MultipleLinksDetected?.Invoke(pending);
+                    }, _window.Dispatcher);
+                    _multiDebounceTimer.Start();
+                    return;
+                }
+            }
+
             if (DownloadableLinkDetector.TryDetect(trimmed, out var detectedUrl, out var isMagnet))
             {
                 _lastHandledUrl = trimmed;
@@ -130,6 +156,7 @@ public sealed class ClipboardMonitor : IDisposable
 
     public void Dispose()
     {
+        _multiDebounceTimer?.Stop();
         if (_listening && _hwnd != IntPtr.Zero)
         {
             RemoveClipboardFormatListener(_hwnd);

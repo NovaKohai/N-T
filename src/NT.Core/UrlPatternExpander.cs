@@ -40,7 +40,7 @@ public static partial class UrlPatternExpander
 
         foreach (Match match in matches)
         {
-            var replacementList = ExpandMatch(match);
+            var replacementList = ExpandMatch(match, maxCount);
             if (replacementList.Count == 0) continue;
 
             segments.Add(replacementList);
@@ -66,7 +66,7 @@ public static partial class UrlPatternExpander
         return results;
     }
 
-    private static List<string> ExpandMatch(Match match)
+    private static List<string> ExpandMatch(Match match, int maxCount)
     {
         var items = new List<string>();
 
@@ -80,6 +80,12 @@ public static partial class UrlPatternExpander
             if (long.TryParse(startStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out long start) &&
                 long.TryParse(endStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out long end))
             {
+                ulong span = start <= end ? unchecked((ulong)(end - start)) : unchecked((ulong)(start - end));
+                ulong stepU = (ulong)step;
+                ulong countU = span / stepU + 1;
+                if (countU > (ulong)Math.Max(1, maxCount))
+                    throw new InvalidOperationException($"URL pattern range would generate {countU} items, exceeding the limit of {maxCount}.");
+
                 // Check if zero-padded
                 bool zeroPadded = (startStr.Length > 1 && startStr.StartsWith('0')) || (endStr.Length > 1 && endStr.StartsWith('0'));
                 int width = Math.Max(startStr.Length, endStr.Length);
@@ -87,13 +93,19 @@ public static partial class UrlPatternExpander
 
                 if (start <= end)
                 {
-                    for (long n = start; n <= end; n += step)
+                    for (long n = start; ; n += step)
+                    {
                         items.Add(zeroPadded ? n.ToString(format, CultureInfo.InvariantCulture) : n.ToString(CultureInfo.InvariantCulture));
+                        if (end - n < step) break;
+                    }
                 }
                 else
                 {
-                    for (long n = start; n >= end; n -= step)
+                    for (long n = start; ; n -= step)
+                    {
                         items.Add(zeroPadded ? n.ToString(format, CultureInfo.InvariantCulture) : n.ToString(CultureInfo.InvariantCulture));
+                        if (n - end < step) break;
+                    }
                 }
             }
         }

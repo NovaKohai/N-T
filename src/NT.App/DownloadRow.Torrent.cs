@@ -7,6 +7,9 @@ public sealed partial class DownloadRow
 {
     public IReadOnlyList<TorrentFileJob> TorrentFiles { get; private set; } = Array.Empty<TorrentFileJob>();
     public bool IsSequential { get; private set; }
+    public string TorrentCategory { get; private set; } = "";
+    public int TorrentQueuePosition { get; private set; }
+    public bool TorrentIsForceStarted { get; private set; }
     public DownloadRow(TorrentJob job) { Id = TorrentRowId(job.Id); IsTorrent = true; TorrentId = job.Id; Update(job); }
     /// <summary>Torrent counterpart of <see cref="Update(DownloadJob)"/>; same change-detection contract.</summary>
     public bool Update(TorrentJob job)
@@ -20,11 +23,11 @@ public sealed partial class DownloadRow
         TimeSpan? remaining = job.State == "Downloading" && speed > 0 && remainingBytes > 0 ? TimeSpan.FromSeconds(Math.Min(remainingBytes / speed, TimeSpan.MaxValue.TotalSeconds - 1)) : null;
         bool changed = FileName != job.Name || FilePath != path || SavePath != job.SavePath || Status != job.State || Error != job.Error || TotalBytes != total || DownloadedBytes != job.DownloadedBytes
             || Speed != speed || UploadSpeed != upload || Progress != progress || RemainingTime != remaining || Seeds != job.Seeds || Peers != job.Peers || Ratio != job.Ratio
-            || ActiveConnectionCount != job.Connections || !TorrentFiles.SequenceEqual(job.Files);
+            || ActiveConnectionCount != job.Connections || IsSequential != job.IsSequential || TorrentIsForceStarted != job.IsForceStarted || TorrentQueuePosition != job.QueuePosition || TorrentCategory != job.Category || !TorrentFiles.SequenceEqual(job.Files);
         if (!changed) return false;
         Url = TorrentController.MagnetFor(job); FileName = job.Name; FilePath = path; SavePath = job.SavePath; Status = job.State; Error = job.Error;
         TotalBytes = total; DownloadedBytes = job.DownloadedBytes; Speed = speed; UploadSpeed = upload; Progress = progress; RemainingTime = remaining;
-        Seeds = job.Seeds; Peers = job.Peers; Ratio = job.Ratio; ActiveConnectionCount = job.Connections; ResumeSupported = true; IsSequential = job.IsSequential; TorrentFiles = job.Files.ToArray(); TorrentFileCount = job.Files.Count(f => f.Selected && f.DownloadedBytes > 0);
+        Seeds = job.Seeds; Peers = job.Peers; Ratio = job.Ratio; ActiveConnectionCount = job.Connections; ResumeSupported = true; IsSequential = job.IsSequential; TorrentCategory = job.Category; TorrentQueuePosition = job.QueuePosition; TorrentIsForceStarted = job.IsForceStarted; TorrentFiles = job.Files.ToArray(); TorrentFileCount = job.Files.Count(f => f.Selected && f.DownloadedBytes > 0);
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(null));
         return true;
     }

@@ -1,10 +1,12 @@
-<Window x:Class="NT.App.TorrentDetailsWindow" Style="{StaticResource {x:Type Window}}" Icon="Assets/NT.ico" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:NT.App" Title="Torrent details" Width="720" Height="600" MinWidth="600" MinHeight="480" WindowStartupLocation="CenterOwner">
+<Window x:Class="NT.App.TorrentDetailsWindow" Style="{StaticResource {x:Type Window}}" Icon="Assets/NT.ico" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:NT.App" Title="Torrent details" Width="760" Height="640" MinWidth="620" MinHeight="500" WindowStartupLocation="CenterOwner">
   <DockPanel Margin="18">
     <StackPanel DockPanel.Dock="Top">
       <TextBlock x:Name="NameText" Style="{StaticResource DialogHeading}" TextTrimming="CharacterEllipsis"/>
-      <TextBlock x:Name="PathText" Style="{StaticResource Muted}" TextTrimming="CharacterEllipsis" Margin="0,4,0,12"/>
+      <TextBlock x:Name="PathText" Style="{StaticResource Muted}" TextTrimming="CharacterEllipsis" Margin="0,4,0,2"/>
+      <TextBlock x:Name="HashText" Style="{StaticResource Muted}" TextTrimming="CharacterEllipsis" Margin="0,0,0,2"/>
+      <TextBlock x:Name="MetaSummaryText" Style="{StaticResource Muted}" TextTrimming="CharacterEllipsis" Margin="0,0,0,10"/>
       <Grid>
-        <Grid.ColumnDefinitions><ColumnDefinition Width="150"/><ColumnDefinition Width="*"/><ColumnDefinition Width="150"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="165"/><ColumnDefinition Width="*"/><ColumnDefinition Width="165"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
         <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
         <TextBlock Text="Status"/><TextBlock x:Name="StatusText" Grid.Column="1" FontWeight="SemiBold"/>
         <TextBlock Grid.Column="2" Text="Downloaded / selected"/><TextBlock x:Name="SizeText" Grid.Column="3"/>
@@ -12,54 +14,70 @@
         <TextBlock Grid.Row="1" Grid.Column="2" Text="Upload speed"/><TextBlock x:Name="UpText" Grid.Row="1" Grid.Column="3"/>
         <TextBlock Grid.Row="2" Text="Seeds"/><TextBlock x:Name="SeedsText" Grid.Row="2" Grid.Column="1"/>
         <TextBlock Grid.Row="2" Grid.Column="2" Text="Peers"/><TextBlock x:Name="PeersText" Grid.Row="2" Grid.Column="3"/>
-        <TextBlock Grid.Row="3" Text="Share ratio (this session)"/><TextBlock x:Name="RatioText" Grid.Row="3" Grid.Column="1"/>
+        <TextBlock Grid.Row="3" Text="Share ratio (cumulative)"/><TextBlock x:Name="RatioText" Grid.Row="3" Grid.Column="1"/>
         <TextBlock Grid.Row="3" Grid.Column="2" Text="Connections"/><TextBlock x:Name="ConnectionsText" Grid.Row="3" Grid.Column="3"/>
       </Grid>
-      <ProgressBar x:Name="Bar" Maximum="100" Height="8" Margin="0,14,0,5"/>
+      <ProgressBar x:Name="Bar" Maximum="100" Height="8" Margin="0,12,0,4"/>
       <TextBlock x:Name="PercentText" HorizontalAlignment="Right"/>
+      <local:PieceMapControl x:Name="PieceMap" Margin="0,6,0,4" ToolTip="Top bar: downloaded pieces · Bottom bar: swarm piece availability"/>
       <TextBlock x:Name="ErrorText" Foreground="{DynamicResource ErrorBrush}" TextWrapping="Wrap"/>
       <CheckBox x:Name="SequentialCheck" Content="Download in se_quential order (stream / preview files while downloading)" Click="Sequential_Click" Margin="0,6,0,8"/>
-
     </StackPanel>
     <StackPanel DockPanel.Dock="Bottom">
       <TextBlock x:Name="Notice" Text="Closing this window does not stop the torrent." Style="{StaticResource Muted}" Margin="0,10" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
-      <WrapPanel HorizontalAlignment="Right"><Button x:Name="PauseButton" Content="Pause" Click="Pause_Click" Margin="0,0,6,0" MinWidth="80" local:Ui.Icon="{StaticResource IconPause}"/><Button Content="_Hide" Click="Hide_Click" MinWidth="80"/></WrapPanel>
+      <WrapPanel HorizontalAlignment="Right">
+        <Button x:Name="RecheckButton" Content="Force _recheck" Click="Recheck_Click" Margin="0,0,6,0" MinWidth="112" local:Ui.Icon="{StaticResource IconRefresh}"/>
+        <Button x:Name="MoveStorageButton" Content="_Move storage…" Click="MoveStorage_Click" Margin="0,0,6,0" MinWidth="116" local:Ui.Icon="{StaticResource IconFolder}"/>
+        <Button x:Name="CopyMagnetButton" Content="Copy _magnet" Click="CopyMagnet_Click" Margin="0,0,6,0" MinWidth="95" local:Ui.Icon="{StaticResource IconMagnet}"/>
+        <Button x:Name="PauseButton" Content="Pause" Click="Pause_Click" Margin="0,0,6,0" MinWidth="80" local:Ui.Icon="{StaticResource IconPause}"/>
+        <Button Content="_Hide" Click="Hide_Click" MinWidth="80"/>
+      </WrapPanel>
     </StackPanel>
     <TabControl x:Name="DetailsTabs" Margin="0,4,0,0" Background="Transparent" BorderThickness="0">
       <TabItem x:Name="TabFiles" Header="Files" local:Ui.Icon="{StaticResource IconFile}">
-        <ListView x:Name="FileList" Background="{DynamicResource SurfaceBrush}" Foreground="{DynamicResource InkBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" ScrollViewer.HorizontalScrollBarVisibility="Auto" AutomationProperties.Name="Torrent files">
-      <ListView.Resources><Style TargetType="GridViewColumnHeader"><Setter Property="Background" Value="{DynamicResource SidebarBrush}"/><Setter Property="Foreground" Value="{DynamicResource InkBrush}"/></Style></ListView.Resources>
-      <ListView.ContextMenu>
-        <ContextMenu x:Name="FileContextMenu">
-          <MenuItem x:Name="MenuPriorityHigh" Header="Priority: _High" Click="FilePriorityHigh_Click" local:Ui.Icon="{StaticResource IconArrowUp}"/>
-          <MenuItem x:Name="MenuPriorityNormal" Header="Priority: _Normal" Click="FilePriorityNormal_Click" local:Ui.Icon="{StaticResource IconSliders}"/>
-          <MenuItem x:Name="MenuPriorityLow" Header="Priority: _Low" Click="FilePriorityLow_Click" local:Ui.Icon="{StaticResource IconArrowDown}"/>
-          <MenuItem x:Name="MenuPrioritySkip" Header="Priority: _Do not download (Skip)" Click="FilePrioritySkip_Click" local:Ui.Icon="{StaticResource IconPause}"/>
-          <Separator/>
-          <MenuItem x:Name="MenuFileOpen" Header="_Open file" Click="FileOpen_Click" local:Ui.Icon="{StaticResource IconFile}"/>
-          <MenuItem x:Name="MenuFileFolder" Header="Open _containing folder" Click="FileOpenFolder_Click" local:Ui.Icon="{StaticResource IconFolder}"/>
-        </ContextMenu>
-      </ListView.ContextMenu>
-      <ListView.View><GridView>
-        <GridViewColumn Header="File" Width="320"><GridViewColumn.CellTemplate><DataTemplate><TextBlock Text="{Binding Path}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Path}"/></DataTemplate></GridViewColumn.CellTemplate></GridViewColumn>
-        <GridViewColumn Header="Size" Width="80" DisplayMemberBinding="{Binding Size}"/>
-        <GridViewColumn Header="Progress" Width="110"><GridViewColumn.CellTemplate><DataTemplate><Grid Width="90"><Grid.ColumnDefinitions><ColumnDefinition Width="50"/><ColumnDefinition Width="40"/></Grid.ColumnDefinitions><ProgressBar local:SmoothProgressBar.SmoothValue="{Binding Progress}" Maximum="100" Height="5"/><TextBlock Grid.Column="1" Text="{Binding Percent}" HorizontalAlignment="Right"/></Grid></DataTemplate></GridViewColumn.CellTemplate></GridViewColumn>
-        <GridViewColumn Header="Priority" Width="80" DisplayMemberBinding="{Binding Priority}"/>
-      </GridView></ListView.View>
+        <ListView x:Name="FileList" Background="{DynamicResource SurfaceBrush}" Foreground="{DynamicResource InkBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" ScrollViewer.HorizontalScrollBarVisibility="Auto" AutomationProperties.Name="Torrent files" MouseDoubleClick="FileList_DoubleClick" PreviewKeyDown="FileList_PreviewKeyDown">
+          <ListView.Resources><Style TargetType="GridViewColumnHeader"><Setter Property="Background" Value="{DynamicResource SidebarBrush}"/><Setter Property="Foreground" Value="{DynamicResource InkBrush}"/></Style></ListView.Resources>
+          <ListView.ContextMenu>
+            <ContextMenu x:Name="FileContextMenu">
+              <MenuItem x:Name="MenuPriorityHigh" Header="Priority: _High" Click="FilePriorityHigh_Click" local:Ui.Icon="{StaticResource IconArrowUp}"/>
+              <MenuItem x:Name="MenuPriorityNormal" Header="Priority: _Normal" Click="FilePriorityNormal_Click" local:Ui.Icon="{StaticResource IconSliders}"/>
+              <MenuItem x:Name="MenuPriorityLow" Header="Priority: _Low" Click="FilePriorityLow_Click" local:Ui.Icon="{StaticResource IconArrowDown}"/>
+              <MenuItem x:Name="MenuPrioritySkip" Header="Priority: _Do not download (Skip)" Click="FilePrioritySkip_Click" local:Ui.Icon="{StaticResource IconPause}"/>
+              <Separator/>
+              <MenuItem x:Name="MenuFileOpen" Header="_Open file" Click="FileOpen_Click" local:Ui.Icon="{StaticResource IconFile}"/>
+              <MenuItem x:Name="MenuFileFolder" Header="Open _containing folder" Click="FileOpenFolder_Click" local:Ui.Icon="{StaticResource IconFolder}"/>
+            </ContextMenu>
+          </ListView.ContextMenu>
+          <ListView.View><GridView>
+            <GridViewColumn Header="File" Width="340"><GridViewColumn.CellTemplate><DataTemplate><TextBlock Text="{Binding Path}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Path}"/></DataTemplate></GridViewColumn.CellTemplate></GridViewColumn>
+            <GridViewColumn Header="Size" Width="80" DisplayMemberBinding="{Binding Size}"/>
+            <GridViewColumn Header="Progress" Width="110"><GridViewColumn.CellTemplate><DataTemplate><Grid Width="90"><Grid.ColumnDefinitions><ColumnDefinition Width="50"/><ColumnDefinition Width="40"/></Grid.ColumnDefinitions><ProgressBar local:SmoothProgressBar.SmoothValue="{Binding Progress}" Maximum="100" Height="5"/><TextBlock Grid.Column="1" Text="{Binding Percent}" HorizontalAlignment="Right"/></Grid></DataTemplate></GridViewColumn.CellTemplate></GridViewColumn>
+            <GridViewColumn Header="Priority" Width="80" DisplayMemberBinding="{Binding Priority}"/>
+          </GridView></ListView.View>
         </ListView>
       </TabItem>
       <TabItem x:Name="TabTrackers" Header="Trackers" local:Ui.Icon="{StaticResource IconGlobe}">
         <DockPanel>
-          <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,4,0,6">
-            <Button x:Name="AddTrackerButton" Content="Add tracker" Click="AddTracker_Click" Padding="8,3" local:Ui.Icon="{StaticResource IconPlus}"/>
+          <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,4,0,8" VerticalAlignment="Center">
+            <Button x:Name="AddTrackerButton" Content="Add tracker" Click="AddTracker_Click" Padding="8,3" Margin="0,0,8,0" local:Ui.Icon="{StaticResource IconPlus}"/>
+            <Button x:Name="RemoveTrackerButton" Content="Remove tracker" Click="RemoveTracker_Click" Padding="8,3" Margin="0,0,8,0" local:Ui.Icon="{StaticResource IconTrash}"/>
+            <Button x:Name="ReannounceButton" Content="Update trackers" Click="Reannounce_Click" Padding="8,3" Margin="0,0,8,0" local:Ui.Icon="{StaticResource IconRefresh}"/>
+            <TextBlock x:Name="TrackerStatusText" Style="{StaticResource Muted}" VerticalAlignment="Center" Margin="4,0,0,0" TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"/>
           </StackPanel>
           <ListView x:Name="TrackerList" Background="{DynamicResource SurfaceBrush}" Foreground="{DynamicResource InkBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" ScrollViewer.HorizontalScrollBarVisibility="Auto" AutomationProperties.Name="Torrent trackers">
             <ListView.Resources><Style TargetType="GridViewColumnHeader"><Setter Property="Background" Value="{DynamicResource SidebarBrush}"/><Setter Property="Foreground" Value="{DynamicResource InkBrush}"/></Style></ListView.Resources>
+            <ListView.ContextMenu>
+              <ContextMenu>
+                <MenuItem Header="Remove _tracker" Click="RemoveTracker_Click" local:Ui.Icon="{StaticResource IconTrash}"/>
+              </ContextMenu>
+            </ListView.ContextMenu>
             <ListView.View><GridView>
               <GridViewColumn Header="Tier" Width="45" DisplayMemberBinding="{Binding Tier}"/>
-              <GridViewColumn Header="URL" Width="360"><GridViewColumn.CellTemplate><DataTemplate><TextBlock Text="{Binding Url}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Url}"/></DataTemplate></GridViewColumn.CellTemplate></GridViewColumn>
-              <GridViewColumn Header="Status" Width="130" DisplayMemberBinding="{Binding Status}"/>
-              <GridViewColumn Header="Update interval" Width="100" DisplayMemberBinding="{Binding UpdateInterval}"/>
+              <GridViewColumn Header="URL" Width="270"><GridViewColumn.CellTemplate><DataTemplate><TextBlock Text="{Binding Url}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Url}"/></DataTemplate></GridViewColumn.CellTemplate></GridViewColumn>
+              <GridViewColumn Header="Status" Width="120" DisplayMemberBinding="{Binding Status}"/>
+              <GridViewColumn Header="Update interval" Width="95" DisplayMemberBinding="{Binding UpdateInterval}"/>
+              <GridViewColumn Header="Min interval" Width="85" DisplayMemberBinding="{Binding MinInterval}"/>
+              <GridViewColumn Header="Last announced" Width="100" DisplayMemberBinding="{Binding TimeSinceLastAnnounce}"/>
             </GridView></ListView.View>
           </ListView>
         </DockPanel>
@@ -67,13 +85,19 @@
       <TabItem x:Name="TabPeers" Header="Peers" local:Ui.Icon="{StaticResource IconLayers}">
         <ListView x:Name="PeerList" Background="{DynamicResource SurfaceBrush}" Foreground="{DynamicResource InkBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" ScrollViewer.HorizontalScrollBarVisibility="Auto" AutomationProperties.Name="Torrent peers">
           <ListView.Resources><Style TargetType="GridViewColumnHeader"><Setter Property="Background" Value="{DynamicResource SidebarBrush}"/><Setter Property="Foreground" Value="{DynamicResource InkBrush}"/></Style></ListView.Resources>
+          <ListView.ContextMenu>
+            <ContextMenu>
+              <MenuItem Header="_Ban peer IP" Click="BanPeer_Click" local:Ui.Icon="{StaticResource IconTrash}"/>
+            </ContextMenu>
+          </ListView.ContextMenu>
           <ListView.View><GridView>
-            <GridViewColumn Header="Endpoint" Width="170" DisplayMemberBinding="{Binding Endpoint}"/>
-            <GridViewColumn Header="Client" Width="140" DisplayMemberBinding="{Binding Client}"/>
-            <GridViewColumn Header="Down speed" Width="95" DisplayMemberBinding="{Binding DownloadSpeed}"/>
-            <GridViewColumn Header="Up speed" Width="95" DisplayMemberBinding="{Binding UploadSpeed}"/>
-            <GridViewColumn Header="Progress" Width="90" DisplayMemberBinding="{Binding Percent}"/>
-            <GridViewColumn Header="Security" Width="80" DisplayMemberBinding="{Binding Encryption}"/>
+            <GridViewColumn Header="Endpoint" Width="160" DisplayMemberBinding="{Binding Endpoint}"/>
+            <GridViewColumn Header="Direction" Width="70" DisplayMemberBinding="{Binding Direction}"/>
+            <GridViewColumn Header="Client" Width="130" DisplayMemberBinding="{Binding Client}"/>
+            <GridViewColumn Header="Down speed" Width="90" DisplayMemberBinding="{Binding DownloadSpeed}"/>
+            <GridViewColumn Header="Up speed" Width="90" DisplayMemberBinding="{Binding UploadSpeed}"/>
+            <GridViewColumn Header="Progress" Width="70" DisplayMemberBinding="{Binding Percent}"/>
+            <GridViewColumn Header="Security" Width="75" DisplayMemberBinding="{Binding Encryption}"/>
           </GridView></ListView.View>
         </ListView>
       </TabItem>

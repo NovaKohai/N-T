@@ -1,71 +1,26 @@
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:NT.App" Style="{StaticResource {x:Type Window}}" x:Class="NT.App.MainWindow" Icon="Assets/NT.ico" Title="N&amp;T" Width="1180" Height="720" MinWidth="900" MinHeight="480" FontSize="13" WindowStartupLocation="CenterScreen" Closing="Window_Closing" AllowDrop="True" DragEnter="Window_DragEnter" DragLeave="Window_DragLeave" DragOver="Window_DragOver" Drop="Window_Drop">
+﻿<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:NT.App" Style="{StaticResource {x:Type Window}}" x:Class="NT.App.MainWindow" Icon="Assets/NT.ico" Title="N&amp;T" Width="1180" Height="720" MinWidth="900" MinHeight="480" FontSize="13" WindowStartupLocation="CenterScreen" Closing="Window_Closing" AllowDrop="True" DragEnter="Window_DragEnter" DragLeave="Window_DragLeave" DragOver="Window_DragOver" Drop="Window_Drop">
   <Window.TaskbarItemInfo>
     <TaskbarItemInfo x:Name="AppTaskbarInfo" Description="N&amp;T" />
   </Window.TaskbarItemInfo>
   <Window.Resources>
     <Style x:Key="Command" TargetType="Button" BasedOn="{StaticResource ToolButton}">
-      <Setter Property="Margin" Value="1,1,2,1"/>
-      <Setter Property="Padding" Value="6,4,6,4"/>
-      <Setter Property="MinHeight" Value="58"/>
-      <Setter Property="MinWidth" Value="68"/>
-      <Setter Property="HorizontalContentAlignment" Value="Center"/>
-      <Setter Property="VerticalContentAlignment" Value="Center"/>
-      <Setter Property="FontSize" Value="11.5"/>
-      <Setter Property="FontWeight" Value="Medium"/>
-      <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="Button">
-            <Grid SnapsToDevicePixels="True">
-              <Border x:Name="Chrome" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{DynamicResource ControlRadius}"/>
-              <Border x:Name="HoverOverlay" Background="{DynamicResource SurfaceHoverBrush}" CornerRadius="{DynamicResource ControlRadius}" Opacity="0" IsHitTestVisible="False"/>
-              <StackPanel Orientation="Vertical" Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center">
-                <Viewbox x:Name="GlyphContainer" Width="36" Height="36" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,0,0,3">
-                  <Canvas Width="32" Height="32">
-                    <Path x:Name="Glyph" Data="{Binding Path=(local:Ui.Icon), RelativeSource={RelativeSource TemplatedParent}}" Stroke="{DynamicResource InkBrush}" Fill="Transparent" StrokeThickness="2.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Stretch="None" SnapsToDevicePixels="False"/>
-                  </Canvas>
-                </Viewbox>
-                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True">
-                  <ContentPresenter.Resources>
-                    <Style TargetType="TextBlock">
-                      <Setter Property="Foreground" Value="{DynamicResource InkBrush}"/>
-                      <Setter Property="FontSize" Value="11.5"/>
-                      <Setter Property="FontWeight" Value="Medium"/>
-                      <Setter Property="TextAlignment" Value="Center"/>
-                    </Style>
-                  </ContentPresenter.Resources>
-                </ContentPresenter>
-              </StackPanel>
-            </Grid>
-            <ControlTemplate.Triggers>
-              <Trigger Property="local:Ui.Icon" Value="{x:Null}">
-                <Setter TargetName="GlyphContainer" Property="Visibility" Value="Collapsed"/>
-              </Trigger>
-              <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="HoverOverlay" Property="Opacity" Value="1"/>
-              </Trigger>
-              <Trigger Property="IsPressed" Value="True">
-                <Setter TargetName="Chrome" Property="Opacity" Value="0.75"/>
-              </Trigger>
-              <Trigger Property="IsEnabled" Value="False">
-                <Setter TargetName="Chrome" Property="Opacity" Value="0.35"/>
-                <Setter Property="Foreground" Value="{DynamicResource DisabledInkBrush}"/>
-                <Setter TargetName="GlyphContainer" Property="Opacity" Value="0.35"/>
-                <Setter Property="Cursor" Value="Arrow"/>
-              </Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
+      <Setter Property="Margin" Value="0,0,2,0"/>
+      <Setter Property="Padding" Value="10,5"/>
+      <Setter Property="MinHeight" Value="32"/>
     </Style>
-    <Style x:Key="PrimaryCommand" TargetType="Button" BasedOn="{StaticResource Command}"/>
+    <Style x:Key="PrimaryCommand" TargetType="Button" BasedOn="{StaticResource PrimaryButton}">
+      <Setter Property="Margin" Value="0,0,4,0"/>
+      <Setter Property="Padding" Value="12,5"/>
+      <Setter Property="MinHeight" Value="32"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
     <!-- Whole-queue action in the sidebar: a quiet, left-aligned row. -->
     <Style x:Key="SidebarCommand" TargetType="Button" BasedOn="{StaticResource ToolButton}">
       <Setter Property="HorizontalContentAlignment" Value="Left"/>
       <Setter Property="Margin" Value="0,0,0,2"/>
     </Style>
     <Style x:Key="CommandSeparator" TargetType="Border">
-      <Setter Property="Width" Value="1"/><Setter Property="Height" Value="42"/><Setter Property="Margin" Value="4,0,4,0"/>
+      <Setter Property="Width" Value="1"/><Setter Property="Height" Value="20"/><Setter Property="Margin" Value="6,0,6,0"/>
       <Setter Property="Background" Value="{DynamicResource BorderBrush}"/><Setter Property="VerticalAlignment" Value="Center"/>
     </Style>
     <Style x:Key="SectionCaption" TargetType="TextBlock" BasedOn="{StaticResource Muted}">
@@ -124,14 +79,17 @@
       <MenuItem Header="_Tasks">
         <MenuItem Header="_Add URL…" Click="Add_Click" InputGestureText="Ctrl+N" local:Ui.Icon="{StaticResource IconPlus}"/>
         <MenuItem Header="Add _torrent file…" Click="AddTorrentFile_Click" Tag="torrent" local:Ui.Icon="{StaticResource IconMagnet}"/>
+        <MenuItem Header="Create _torrent…" Click="CreateTorrent_Click" Tag="torrent" local:Ui.Icon="{StaticResource IconMagnet}"/>
+        <MenuItem Header="Torrent _RSS feeds…" Click="RssFeeds_Click" Tag="torrent" local:Ui.Icon="{StaticResource IconRefresh}"/>
         <MenuItem Header="_Import URLs…" Click="Bulk_Click" local:Ui.Icon="{StaticResource IconList}"/>
-        <MenuItem Header="_Host link generator…" Click="LinkGenerator_Click" local:Ui.Icon="{StaticResource IconLink}"/>
+        <MenuItem Header="_LinkGrabber…" Click="LinkGrabber_Click" InputGestureText="Ctrl+G" local:Ui.Icon="{StaticResource IconPackage}" ToolTip="Extract and probe packages, containers (.metalink/.crawljob), and hoster links"/>
+        <MenuItem Header="_Extract host links…" Click="LinkGenerator_Click" local:Ui.Icon="{StaticResource IconLink}" ToolTip="Convert supported file-host links into direct download URLs"/>
         <Separator/>
         <MenuItem Header="Start _queue" Click="StartQueue_Click" local:Ui.Icon="{StaticResource IconQueueStart}"/>
         <MenuItem Header="Stop q_ueue" Click="StopQueue_Click" local:Ui.Icon="{StaticResource IconQueueStop}"/>
         <Separator/>
-        <MenuItem Header="_Scheduler…" Click="Schedule_Click" IsEnabled="{Binding IsEnabled, ElementName=ScheduleButton}" local:Ui.Icon="{StaticResource IconClock}"/>
-        <MenuItem Header="Remove _completed" Click="RemoveCompleted_Click" local:Ui.Icon="{StaticResource IconCheckCircle}"/>
+        <MenuItem x:Name="SchedulerMenu" Header="_Queues &amp; Scheduler…" Click="OpenScheduler_Click" local:Ui.Icon="{StaticResource IconClock}"/>
+        <MenuItem Header="Clear _completed" Click="RemoveCompleted_Click" local:Ui.Icon="{StaticResource IconCheckCircle}"/>
       </MenuItem>
       <MenuItem Header="_File">
         <MenuItem Header="_Open file…" Click="Open_Click" IsEnabled="{Binding IsEnabled, ElementName=OpenButton}" local:Ui.Icon="{StaticResource IconFile}"/>
@@ -142,11 +100,11 @@
       </MenuItem>
       <MenuItem Header="_Downloads">
         <MenuItem Header="_Resume" Click="Resume_Click" IsEnabled="{Binding IsEnabled, ElementName=ResumeButton}" local:Ui.Icon="{StaticResource IconPlay}"/>
-        <MenuItem Header="_Stop" Click="Stop_Click" IsEnabled="{Binding IsEnabled, ElementName=StopButton}" local:Ui.Icon="{StaticResource IconPause}"/>
+        <MenuItem Header="_Pause" Click="Stop_Click" IsEnabled="{Binding IsEnabled, ElementName=StopButton}" local:Ui.Icon="{StaticResource IconPause}"/>
         <MenuItem Header="Re_move…" Click="Remove_Click" IsEnabled="{Binding IsEnabled, ElementName=RemoveButton}" InputGestureText="Del" local:Ui.Icon="{StaticResource IconTrash}"/>
         <Separator/>
         <MenuItem Header="Resume all _paused" Click="ResumeAll_Click" IsEnabled="{Binding IsEnabled, ElementName=ResumeAllButton}" local:Ui.Icon="{StaticResource IconPlay}"/>
-        <MenuItem Header="Stop _all" Click="PauseAll_Click" IsEnabled="{Binding IsEnabled, ElementName=PauseAllButton}" local:Ui.Icon="{StaticResource IconPause}"/>
+        <MenuItem Header="Pause _all" Click="PauseAll_Click" IsEnabled="{Binding IsEnabled, ElementName=PauseAllButton}" local:Ui.Icon="{StaticResource IconPause}"/>
         <Separator/>
         <MenuItem x:Name="ProgressMenu" Header="Pro_gress…" Click="Progress_Click" local:Ui.Icon="{StaticResource IconGauge}"/>
         <MenuItem x:Name="MenuSendToTray" Header="Download in _background (tray)" Click="ContextSendToTray_Click" local:Ui.Icon="{StaticResource IconTray}"/>
@@ -174,29 +132,31 @@
         <MenuItem x:Name="ViewMiniWidget" Header="Mini _speed widget" IsCheckable="True" Click="ViewMiniWidget_Click"/>
       </MenuItem>
       <MenuItem Header="_Help">
+        <MenuItem Header="Browser extension _guide…" Click="ExtensionGuide_Click" local:Ui.Icon="{StaticResource IconGlobe}"/>
+        <MenuItem Header="_Send feedback / report bug…" Click="Feedback_Click" local:Ui.Icon="{StaticResource IconAlert}"/>
         <MenuItem Header="Keyboard _shortcuts" Click="Help_Click" local:Ui.Icon="{StaticResource IconQuestion}"/>
         <MenuItem Header="_Check for updates…" Click="CheckUpdates_Click" local:Ui.Icon="{StaticResource IconRefresh}"/>
         <MenuItem Header="_About N&amp;T" Click="About_Click" local:Ui.Icon="{StaticResource IconInfo}"/>
       </MenuItem>
     </Menu>
-    <Border DockPanel.Dock="Top" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,1" Padding="6,4" Background="{DynamicResource CanvasBrush}">
-      <WrapPanel VerticalAlignment="Center">
-        <Button Content="Add URL" Click="Add_Click" Style="{StaticResource Command}" local:Ui.Icon="{StaticResource IconAddUrlClassic}" AutomationProperties.Name="Add URL" ToolTip="Add a download from a link (Ctrl+N)"/>
-        <Button x:Name="ResumeButton" Content="Resume" Click="Resume_Click" Style="{StaticResource Command}" local:Ui.Icon="{StaticResource IconResumeCircle}" AutomationProperties.Name="Resume" ToolTip="Resume the selected download"/>
-        <Button x:Name="StopButton" Content="Stop" Click="Stop_Click" Style="{StaticResource Command}" local:Ui.Icon="{StaticResource IconStopCircle}" AutomationProperties.Name="Stop" ToolTip="Pause the selected download; it can be resumed later"/>
-        <Button x:Name="TopStopAllButton" Content="Stop All" Click="PauseAll_Click" Style="{StaticResource Command}" IsEnabled="{Binding IsEnabled, ElementName=PauseAllButton}" local:Ui.Icon="{StaticResource IconStopAllHand}" AutomationProperties.Name="Stop All" ToolTip="Pause every active, queued and scheduled download"/>
-        <Button x:Name="RemoveButton" Content="Delete" Click="Remove_Click" Style="{StaticResource Command}" local:Ui.Icon="{StaticResource IconDeleteTrash}" AutomationProperties.Name="Delete" ToolTip="Remove the selected download (Delete)"/>
-        <Button x:Name="TopRemoveCompletedButton" Content="Clear Done" Click="RemoveCompleted_Click" Style="{StaticResource Command}" local:Ui.Icon="{StaticResource IconDeleteCompletedTrash}" AutomationProperties.Name="Clear Done" ToolTip="Remove finished downloads from the list"/>
-        <Border Style="{StaticResource CommandSeparator}"/>
-        <Button x:Name="Options" Content="Options" Click="Settings_Click" Style="{StaticResource Command}" local:Ui.Icon="{StaticResource IconGearClassic}" AutomationProperties.Name="Options" ToolTip="Application options and settings"/>
-        <Button x:Name="ScheduleButton" Content="Scheduler" Click="Schedule_Click" Style="{StaticResource Command}" local:Ui.Icon="{StaticResource IconSchedulerClock}" AutomationProperties.Name="Scheduler" ToolTip="Schedule the selected download for later"/>
-        <Border Style="{StaticResource CommandSeparator}"/>
-        <Button x:Name="StartQueueButton" Content="Start Q" Click="StartQueue_Click" Style="{StaticResource Command}" local:Ui.Icon="{StaticResource IconQueueStartClassic}" AutomationProperties.Name="Start Queue" ToolTip="Start downloading queued items"/>
-        <Button x:Name="StopQueueButton" Content="Stop Q" Click="StopQueue_Click" Style="{StaticResource Command}" local:Ui.Icon="{StaticResource IconQueueStopClassic}" AutomationProperties.Name="Stop Queue" ToolTip="Stop the queue and pause its active downloads"/>
-        <Border Style="{StaticResource CommandSeparator}"/>
-        <Button x:Name="GrabberButton" Content="Grabber" Click="Bulk_Click" Style="{StaticResource Command}" local:Ui.Icon="{StaticResource IconGrabberClassic}" AutomationProperties.Name="Grabber" ToolTip="Batch import / grab links"/>
-        <Button x:Name="AddTorrentButton" Content="Torrent" Click="AddTorrentFile_Click" Style="{StaticResource Command}" local:Ui.Icon="{StaticResource IconTorrentMagnet}" AutomationProperties.Name="Add Torrent" ToolTip="Open a .torrent file or magnet link (Ctrl+T)"/>
-      </WrapPanel>
+    <Border DockPanel.Dock="Top" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,1" Padding="10,6" Background="{DynamicResource CanvasBrush}">
+      <DockPanel LastChildFill="True">
+        <Button x:Name="Options" DockPanel.Dock="Right" Content="Options…" Click="Settings_Click" Style="{StaticResource Command}" local:Ui.Icon="{StaticResource IconSliders}" AutomationProperties.Name="Options" ToolTip="Application preferences and themes"/>
+        <WrapPanel VerticalAlignment="Center">
+          <Button Content="Add URL" Click="Add_Click" Style="{StaticResource PrimaryCommand}" local:Ui.Icon="{StaticResource IconPlus}" AutomationProperties.Name="Add URL" ToolTip="Add a new download from a link (Ctrl+N)"/>
+          <Button x:Name="AddTorrentButton" Content="Torrent" Click="AddTorrentFile_Click" Style="{StaticResource Command}" local:Ui.Icon="{StaticResource IconMagnet}" AutomationProperties.Name="Add Torrent" ToolTip="Open a .torrent file or magnet link (Ctrl+T)"/>
+          <Button x:Name="LinkGrabberButton" Content="LinkGrabber" Click="LinkGrabber_Click" Style="{StaticResource Command}" local:Ui.Icon="{StaticResource IconPackage}" AutomationProperties.Name="LinkGrabber" ToolTip="Extract and probe packages, containers (.metalink/.crawljob), and hoster links (Ctrl+G)"/>
+          <Border Style="{StaticResource CommandSeparator}"/>
+          <Button x:Name="ResumeButton" Content="Resume" Click="Resume_Click" Style="{StaticResource Command}" local:Ui.Icon="{StaticResource IconPlay}" AutomationProperties.Name="Resume" ToolTip="Resume the selected download"/>
+          <Button x:Name="StopButton" Content="Pause" Click="Stop_Click" Style="{StaticResource Command}" local:Ui.Icon="{StaticResource IconPause}" AutomationProperties.Name="Pause" ToolTip="Pause the selected download — resume anytime"/>
+          <Button x:Name="RemoveButton" Content="Remove" Click="Remove_Click" Style="{StaticResource Command}" local:Ui.Icon="{StaticResource IconTrash}" AutomationProperties.Name="Remove" ToolTip="Remove the selected download from list (Delete)"/>
+          <Button x:Name="ScheduleButton" Content="Schedule…" Click="Schedule_Click" Style="{StaticResource Command}" local:Ui.Icon="{StaticResource IconClock}" AutomationProperties.Name="Scheduler" ToolTip="Schedule when the selected download starts"/>
+          <Border Style="{StaticResource CommandSeparator}"/>
+          <Button x:Name="StartQueueButton" Content="Start queue" Click="StartQueue_Click" Style="{StaticResource Command}" local:Ui.Icon="{StaticResource IconQueueStart}" AutomationProperties.Name="Start Queue" ToolTip="Start downloading queued items"/>
+          <Button x:Name="StopQueueButton" Content="Stop queue" Click="StopQueue_Click" Style="{StaticResource Command}" local:Ui.Icon="{StaticResource IconQueueStop}" AutomationProperties.Name="Stop Queue" ToolTip="Stop the queue and pause its active downloads"/>
+          <Button x:Name="QueuesButton" Content="Queues" Click="OpenScheduler_Click" Style="{StaticResource Command}" local:Ui.Icon="{StaticResource IconLayers}" AutomationProperties.Name="Queues and Scheduler" ToolTip="Manage queues, execution order, and schedules"/>
+        </WrapPanel>
+      </DockPanel>
     </Border>
     <Border DockPanel.Dock="Bottom" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="10,3,6,3">
       <DockPanel>
@@ -214,19 +174,19 @@
     </Border>
     <Grid>
       <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="178" MinWidth="150" MaxWidth="320"/>
+        <ColumnDefinition Width="194" MinWidth="168" MaxWidth="320"/>
         <ColumnDefinition Width="*"/>
       </Grid.ColumnDefinitions>
       <Border Grid.Column="0" Background="{DynamicResource SidebarBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,1,0">
-        <DockPanel Margin="8,12,8,8">
+        <DockPanel Margin="10,12,10,10">
           <TextBlock DockPanel.Dock="Top" Text="DOWNLOADS" Style="{StaticResource SectionCaption}" Margin="10,0,0,8"/>
           <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
             <Border Height="1" Background="{DynamicResource BorderBrush}" Margin="2,0,2,8"/>
-            <TextBlock Text="WHOLE QUEUE" Style="{StaticResource SectionCaption}" Margin="10,0,0,6"/>
+            <TextBlock Text="QUEUE ACTIONS" Style="{StaticResource SectionCaption}" Margin="10,0,0,6"/>
             <Button x:Name="BulkButton" Content="Import URLs…" Click="Bulk_Click" Style="{StaticResource SidebarCommand}" local:Ui.Icon="{StaticResource IconList}" AutomationProperties.Name="Import URLs" ToolTip="Add many links at once, one per line"/>
-            <Button x:Name="ResumeAllButton" Content="Resume all paused" Click="ResumeAll_Click" Style="{StaticResource SidebarCommand}" local:Ui.Icon="{StaticResource IconPlay}" AutomationProperties.Name="Resume all paused" ToolTip="Resume every paused download"/>
-            <Button x:Name="PauseAllButton" Content="Stop all" Click="PauseAll_Click" Style="{StaticResource SidebarCommand}" local:Ui.Icon="{StaticResource IconPause}" AutomationProperties.Name="Stop all" ToolTip="Pause every active, queued and scheduled download"/>
-            <Button x:Name="RemoveCompletedButton" Content="Remove completed" Click="RemoveCompleted_Click" Style="{StaticResource SidebarCommand}" local:Ui.Icon="{StaticResource IconCheckCircle}" AutomationProperties.Name="Remove completed" ToolTip="Clear finished downloads from the list; the files stay on disk"/>
+            <Button x:Name="ResumeAllButton" Content="Resume all" Click="ResumeAll_Click" Style="{StaticResource SidebarCommand}" local:Ui.Icon="{StaticResource IconPlay}" AutomationProperties.Name="Resume all paused" ToolTip="Resume every paused download"/>
+            <Button x:Name="PauseAllButton" Content="Pause all" Click="PauseAll_Click" Style="{StaticResource SidebarCommand}" local:Ui.Icon="{StaticResource IconPause}" AutomationProperties.Name="Pause all" ToolTip="Pause every active, queued, and scheduled download"/>
+            <Button x:Name="RemoveCompletedButton" Content="Clear completed" Click="RemoveCompleted_Click" Style="{StaticResource SidebarCommand}" local:Ui.Icon="{StaticResource IconCheckCircle}" AutomationProperties.Name="Remove completed" ToolTip="Clear finished downloads from the list (your saved files stay on disk)"/>
           </StackPanel>
           <ListBox x:Name="Navigation" SelectionChanged="FilterChanged" ItemContainerStyle="{StaticResource NavItem}" AutomationProperties.Name="Download status filters">
             <ListBoxItem Tag="All" IsSelected="True" local:Ui.Icon="{StaticResource IconList}">
@@ -249,6 +209,9 @@
             </ListBoxItem>
             <ListBoxItem Tag="Scheduled" local:Ui.Icon="{StaticResource IconClock}" local:Ui.IconBrush="{DynamicResource AccentBrush}">
               <DockPanel><TextBlock DockPanel.Dock="Right" Style="{StaticResource NavCount}"/><TextBlock Text="Scheduled" TextTrimming="CharacterEllipsis"/></DockPanel>
+            </ListBoxItem>
+            <ListBoxItem Tag="qheader" x:Name="QueuesHeader" Focusable="False" IsHitTestVisible="False" AutomationProperties.Name="Queues section">
+              <TextBlock Text="QUEUES" Style="{StaticResource SectionCaption}" Margin="0,10,0,0"/>
             </ListBoxItem>
             <ListBoxItem Tag="header" x:Name="TorrentsHeader" Focusable="False" IsHitTestVisible="False" AutomationProperties.Name="Torrents section">
               <TextBlock Text="TORRENTS" Style="{StaticResource SectionCaption}" Margin="0,10,0,0"/>
@@ -295,22 +258,23 @@
             </TextBlock>
           </Grid>
         </Grid>
-        <Border DockPanel.Dock="Bottom" x:Name="DetailsPanel" Visibility="Collapsed" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="0,8,0,0">
-          <StackPanel>
-            <Grid>
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-              </Grid.ColumnDefinitions>
-              <Border x:Name="DetailCategoryBorder" Background="{DynamicResource AccentSoftBrush}" CornerRadius="{DynamicResource ControlRadius}" Width="32" Height="32" Margin="0,0,10,0" VerticalAlignment="Center">
-                <Path x:Name="DetailCategoryGlyph" Data="{StaticResource IconFile}" Stroke="{DynamicResource AccentBrush}" StrokeThickness="1.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Width="16" Height="16" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-              </Border>
-              <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                <TextBlock x:Name="DetailName" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                <TextBlock x:Name="DetailPath" Style="{StaticResource Muted}" TextTrimming="CharacterEllipsis" Margin="0,3,0,0"/>
-              </StackPanel>
-              <WrapPanel Grid.Column="2" Margin="4,0,0,0" VerticalAlignment="Center">
+        <Border DockPanel.Dock="Bottom" x:Name="DetailsPanel" Visibility="Collapsed" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="0,10,0,2">
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto"/>
+              <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto"/>
+              <RowDefinition Height="Auto"/>
+              <RowDefinition Height="Auto"/>
+              <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <Border x:Name="DetailCategoryBorder" Grid.RowSpan="2" Background="{DynamicResource AccentSoftBrush}" CornerRadius="{DynamicResource ControlRadius}" Width="34" Height="34" Margin="0,0,10,0" VerticalAlignment="Center">
+              <Path x:Name="DetailCategoryGlyph" Data="{StaticResource IconFile}" Stroke="{DynamicResource AccentBrush}" StrokeThickness="1.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Width="16" Height="16" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <DockPanel Grid.Row="0" Grid.Column="1" LastChildFill="True">
+              <WrapPanel DockPanel.Dock="Right" Margin="10,0,0,0" VerticalAlignment="Center">
                 <Button x:Name="MoveUpDetailBtn" Content="Move up" Click="MoveUp_Click" Style="{StaticResource StripCommand}" local:Ui.Icon="{StaticResource IconArrowUp}" ToolTip="Move up in queue (Alt+Up)"/>
                 <Button x:Name="MoveDownDetailBtn" Content="Move down" Click="MoveDown_Click" Style="{StaticResource StripCommand}" local:Ui.Icon="{StaticResource IconArrowDown}" ToolTip="Move down in queue (Alt+Down)"/>
                 <Button x:Name="PauseButton" Content="Pause" Click="Pause_Click" Style="{StaticResource StripCommand}" local:Ui.Icon="{StaticResource IconPause}" AutomationProperties.Name="Pause selected download" ToolTip="Pause the selected download"/>
@@ -318,10 +282,12 @@
                 <Button x:Name="OpenButton" Content="Open file" Click="Open_Click" Style="{StaticResource StripCommand}" local:Ui.Icon="{StaticResource IconFile}" AutomationProperties.Name="Open file" ToolTip="Open the selected completed file"/>
                 <Button x:Name="FolderButton" Content="Open folder" Click="Folder_Click" Style="{StaticResource StripCommand}" local:Ui.Icon="{StaticResource IconFolder}" AutomationProperties.Name="Open folder" ToolTip="Open containing folder"/>
               </WrapPanel>
-            </Grid>
-            <TextBlock x:Name="DetailTorrent" Style="{StaticResource Muted}" TextTrimming="CharacterEllipsis" Margin="0,3,0,0" Visibility="Collapsed"/>
-            <TextBlock x:Name="DetailError" Foreground="{DynamicResource ErrorBrush}" TextWrapping="Wrap" MaxHeight="60" Margin="0,5,0,0"/>
-          </StackPanel>
+              <TextBlock x:Name="DetailName" FontWeight="SemiBold" FontSize="13.5" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+            </DockPanel>
+            <TextBlock x:Name="DetailPath" Grid.Row="1" Grid.Column="1" Style="{StaticResource Muted}" FontSize="12" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+            <TextBlock x:Name="DetailTorrent" Grid.Row="2" Grid.Column="1" Style="{StaticResource Muted}" TextTrimming="CharacterEllipsis" Margin="0,4,0,0" Visibility="Collapsed"/>
+            <TextBlock x:Name="DetailError" Grid.Row="3" Grid.Column="1" Foreground="{DynamicResource ErrorBrush}" TextWrapping="Wrap" MaxHeight="60" Margin="0,5,0,0"/>
+          </Grid>
         </Border>
         <Grid>
           <ListView x:Name="DownloadList" ItemsSource="{Binding Rows}" SelectionChanged="SelectionChanged" MouseDoubleClick="List_DoubleClick" PreviewMouseLeftButtonDown="DownloadList_PreviewMouseLeftButtonDown" PreviewMouseMove="DownloadList_PreviewMouseMove" DragOver="DownloadList_DragOver" Drop="DownloadList_Drop" AllowDrop="True" Background="{DynamicResource SurfaceBrush}" Foreground="{DynamicResource InkBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.CacheLength="2" VirtualizingPanel.CacheLengthUnit="Page" ScrollViewer.CanContentScroll="True" AutomationProperties.Name="Download queue">
@@ -339,12 +305,16 @@
                 <MenuItem x:Name="CtxProperties" Header="Propert_ies…" Click="ContextProperties_Click" local:Ui.Icon="{StaticResource IconInfo}"/>
                 <MenuItem x:Name="CtxDetails" Header="Torrent _details…" Click="ContextDetails_Click" local:Ui.Icon="{StaticResource IconSliders}"/>
                 <MenuItem x:Name="CtxSequential" Header="Download in se_quential order" IsCheckable="True" Click="ContextSequential_Click"/>
+                <MenuItem x:Name="CtxForceStart" Header="Force _start (bypass queue)" Click="ContextForceStart_Click" local:Ui.Icon="{StaticResource IconPlay}"/>
+                <MenuItem x:Name="CtxRecheck" Header="Force _recheck pieces" Click="ContextRecheck_Click" local:Ui.Icon="{StaticResource IconRefresh}"/>
+                <MenuItem x:Name="CtxMoveStorage" Header="Move _storage folder…" Click="ContextMoveStorage_Click" local:Ui.Icon="{StaticResource IconFolder}"/>
                 <Separator/>
                 <MenuItem x:Name="CtxResume" Header="Resu_me" Click="ContextResume_Click" local:Ui.Icon="{StaticResource IconPlay}"/>
-                <MenuItem x:Name="CtxQueue" Header="Add to _queue" Click="ContextQueue_Click" local:Ui.Icon="{StaticResource IconQueueStart}" ToolTip="Queue this download to start when a slot is available"/>
-                <MenuItem x:Name="CtxStop" Header="S_top (pause)" Click="ContextStop_Click" local:Ui.Icon="{StaticResource IconPause}"/>
+                <MenuItem x:Name="CtxQueue" Header="Move to _queue" local:Ui.Icon="{StaticResource IconQueueStart}" ToolTip="Assign this download to a queue or remove from its queue"/>
+                <MenuItem x:Name="CtxStop" Header="P_ause" Click="ContextStop_Click" local:Ui.Icon="{StaticResource IconPause}"/>
                 <MenuItem x:Name="CtxSendToTray" Header="Download in _background (tray)" Click="ContextSendToTray_Click" local:Ui.Icon="{StaticResource IconTray}"/>
                 <MenuItem x:Name="CtxRefreshUrl" Header="Re_fresh address…" Click="ContextRefreshUrl_Click" local:Ui.Icon="{StaticResource IconRefresh}"/>
+                <MenuItem x:Name="CtxOpenBrowser" Header="Open link in _browser" Click="ContextOpenBrowser_Click" local:Ui.Icon="{StaticResource IconExternal}"/>
                 <MenuItem x:Name="CtxRedownload" Header="Redo_wnload" Click="ContextRedownload_Click" local:Ui.Icon="{StaticResource IconRefresh}"/>
                 <Separator/>
                 <MenuItem x:Name="CtxMoveUp" Header="Move _up in queue" Click="MoveUp_Click" InputGestureText="Alt+Up" local:Ui.Icon="{StaticResource IconArrowUp}"/>
@@ -453,14 +423,16 @@
               </GridView>
             </ListView.View>
           </ListView>
-          <StackPanel x:Name="EmptyState" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="30" AutomationProperties.Name="Queue is empty">
-            <Path Data="{StaticResource IconDownload}" Stroke="{DynamicResource MutedBrush}" StrokeThickness="1.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Width="16" Height="16" HorizontalAlignment="Center" Margin="0,0,0,18"><Path.LayoutTransform><ScaleTransform ScaleX="2.4" ScaleY="2.4"/></Path.LayoutTransform></Path>
-            <TextBlock x:Name="EmptyHeading" Text="No downloads" FontSize="16" FontWeight="SemiBold" TextAlignment="Center"/>
-            <TextBlock x:Name="EmptyBody" Text="Add a URL or import a list to begin." Style="{StaticResource Muted}" Margin="0,6,0,0" TextAlignment="Center" TextWrapping="Wrap"/>
+          <StackPanel x:Name="EmptyState" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="32" AutomationProperties.Name="Queue is empty">
+            <Border Width="52" Height="52" CornerRadius="12" Background="{DynamicResource AccentSoftBrush}" HorizontalAlignment="Center" Margin="0,0,0,16">
+              <Path Data="{StaticResource IconDownload}" Stroke="{DynamicResource AccentBrush}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Width="24" Height="24" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <TextBlock x:Name="EmptyHeading" Text="No downloads" FontSize="17" FontWeight="SemiBold" TextAlignment="Center"/>
+            <TextBlock x:Name="EmptyBody" Text="Paste a link, drop a file here, or import a list to begin." Style="{StaticResource Muted}" Margin="0,6,0,0" TextAlignment="Center" TextWrapping="Wrap"/>
             <StackPanel x:Name="EmptyActionsPanel" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,18,0,0">
-              <Button x:Name="EmptyAddUrlButton" Content="Add URL" Click="Add_Click" Height="30" Padding="12,4" Margin="0,0,8,0" FontWeight="Medium"/>
-              <Button x:Name="EmptyAddTorrentButton" Content="Add Torrent" Click="AddTorrentFile_Click" Height="30" Padding="12,4" Margin="0,0,8,0"/>
-              <Button x:Name="EmptyPasteButton" Content="Paste Link" Click="Paste_Click" Height="30" Padding="12,4"/>
+              <Button x:Name="EmptyAddUrlButton" Content="Add URL" Click="Add_Click" Style="{StaticResource PrimaryButton}" local:Ui.Icon="{StaticResource IconPlus}" MinHeight="32" Padding="14,5" Margin="0,0,8,0"/>
+              <Button x:Name="EmptyAddTorrentButton" Content="Add torrent" Click="AddTorrentFile_Click" local:Ui.Icon="{StaticResource IconMagnet}" MinHeight="32" Padding="12,5" Margin="0,0,8,0"/>
+              <Button x:Name="EmptyPasteButton" Content="Paste link" Click="Paste_Click" local:Ui.Icon="{StaticResource IconLink}" MinHeight="32" Padding="12,5"/>
             </StackPanel>
           </StackPanel>
           <Border x:Name="WindowDropOverlay" Background="{DynamicResource CanvasBrush}" Opacity="0.94" BorderBrush="{DynamicResource AccentBrush}" BorderThickness="2" Margin="4" CornerRadius="{DynamicResource ControlRadius}" Visibility="Collapsed" IsHitTestVisible="False">

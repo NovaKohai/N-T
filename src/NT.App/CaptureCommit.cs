@@ -16,14 +16,29 @@ public static class CaptureCommit
         switch (dialog.UserAction)
         {
             case DownloadOptionsDialog.DialogAction.StartNow:
-            case DownloadOptionsDialog.DialogAction.Queue:
-                job = await manager.AddScheduledAsync(dialog.Request, null, startPaused: limit.HasValue);
+            {
+                var req = dialog.Request with { QueueId = null };
+                job = await manager.AddScheduledAsync(req, null, startPaused: limit.HasValue);
                 if (limit.HasValue)
                 {
                     manager.SetSpeedLimit(job.Id, limit);
                     manager.Resume(job.Id);
                 }
                 break;
+            }
+            case DownloadOptionsDialog.DialogAction.Queue:
+            {
+                var qId = string.IsNullOrWhiteSpace(dialog.Request.QueueId) ? DownloadManager.MainQueueId : dialog.Request.QueueId;
+                var req = dialog.Request with { QueueId = qId };
+                job = await manager.AddScheduledAsync(req, null, startPaused: limit.HasValue);
+                if (limit.HasValue)
+                {
+                    manager.SetSpeedLimit(job.Id, limit);
+                    var targetQ = manager.Queues.FirstOrDefault(q => string.Equals(q.Id, qId, StringComparison.Ordinal));
+                    if (targetQ is { IsRunning: true }) manager.StartQueue(qId);
+                }
+                break;
+            }
             case DownloadOptionsDialog.DialogAction.Schedule:
                 job = await manager.AddScheduledAsync(dialog.Request, dialog.ScheduledAt, startPaused: limit.HasValue);
                 if (limit.HasValue)

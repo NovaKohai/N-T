@@ -343,3 +343,57 @@ test('ribbon: hover on video sets full opacity without flickering', async () => 
   bar.dispatchEvent(new r.w.Event('pointerenter'));
   assert.equal(bar.style.opacity, '1', 'Bar becomes fully opaque on hover');
 });
+
+test('ribbon: multi-video reconciliation, sticky video binding, and minimize state persistence', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><video id="v1" src="https://v.example/1.mp4"></video><video id="v2" src="https://v.example/2.mp4"></video></body></html>', { url: 'https://page.example/watch', runScripts: 'outside-only', pretendToBeVisual: true }), w = dom.window;
+  const roots = [], origAttach = w.Element.prototype.attachShadow;
+  w.Element.prototype.attachShadow = function (init) { const r = origAttach.call(this, init); roots.push({ host: this, root: r, mode: init.mode }); return r; };
+  const listeners = [];
+  const item1 = item({ id: 'item1', url: 'https://v.example/1.mp4', title: 'Video 1' });
+  const item2 = item({ id: 'item2', url: 'https://v.example/2.mp4', title: 'Video 2' });
+  w.chrome = {
+    runtime: { sendMessage: async m => { if (m.action === 'media-list') return { items: [item1, item2] }; return { ok: true }; }, onMessage: { addListener: f => listeners.push(f) } },
+    storage: { local: { get: async () => ({}) }, onChanged: { addListener: () => {} } },
+  };
+  w.eval(source('sniff.js')); w.eval(source('content.js'));
+  await tick();
+
+  const root = roots.at(-1).root;
+  const initialBars = Array.from(root.querySelectorAll('.bar'));
+  assert.equal(initialBars.length, 2, 'Two bars rendered for two separate videos');
+
+  const bar1 = initialBars[0];
+  const bar2 = initialBars[1];
+  assert.equal(bar1.dataset.videoIdx, '0');
+  assert.equal(bar2.dataset.videoIdx, '1');
+
+  // Minimize bar1
+  bar1.querySelector('.min').click();
+  assert.ok(bar1.classList.contains('collapsed'), 'Bar 1 is minimized');
+
+  // Push updated item with identical items
+  listeners.forEach(f => f({ type: 'nt-media', items: [item1, item2] }));
+  await tick();
+
+  const barsAfterSame = Array.from(root.querySelectorAll('.bar'));
+  assert.equal(barsAfterSame.length, 2);
+  assert.equal(barsAfterSame[0], bar1, 'Bar 1 instance is preserved without re-creating DOM element');
+  assert.equal(barsAfterSame[1], bar2, 'Bar 2 instance is preserved without re-creating DOM element');
+  assert.ok(barsAfterSame[0].classList.contains('collapsed'), 'Collapsed state is retained after update');
+
+  // Now simulate play state change on video 2: video 1 paused, video 2 playing
+  const v1 = w.document.getElementById('v1');
+  const v2 = w.document.getElementById('v2');
+  Object.defineProperty(v2, 'paused', { value: false });
+  Object.defineProperty(v2, 'ended', { value: false });
+  Object.defineProperty(v2, 'readyState', { value: 4 });
+
+  // Update positions and push item update
+  listeners.forEach(f => f({ type: 'nt-media', items: [{ ...item1, size: 15 * MB }, item2] }));
+  await tick();
+
+  const barsAfterPlay = Array.from(root.querySelectorAll('.bar'));
+  assert.equal(barsAfterPlay[0], bar1, 'Bar 1 stays bound to Video 1 despite Video 2 playing');
+  assert.equal(barsAfterPlay[1], bar2, 'Bar 2 stays bound to Video 2');
+  assert.ok(barsAfterPlay[0].classList.contains('collapsed'), 'Collapsed state preserved through video state changes');
+});

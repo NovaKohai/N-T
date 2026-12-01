@@ -35,6 +35,11 @@ var tests = new (string Name, Func<Task> Run)[]
     ("remove reports deleted and locked files", RemoveReport),
     ("batch priority and sequential toggle", BatchPriorityAndSequential),
     ("tracker and peer telemetry", TrackerAndPeerTelemetry),
+    ("force reannounce: executes tracker announce, respects cooldown and min_interval", ForceReannounce),
+    ("disabled proxy option is ignored even with unreachable proxy host/port", DisabledProxyIgnored),
+    ("IP blocklist CIDR and P2P parsing with IPv4-mapped normalization", ProTorrentTests.IpBlocklistTest),
+    ("torrent RSS feed polling, regex rules, SSRF and XXE rejection", () => ProTorrentTests.RssFeedAndRulesTest(Dir)),
+    ("pro torrent engine: active queue, ForceStart, recheck, MoveStorage, creator, trackers, bans", () => ProTorrentTests.QueueForceRecheckMoveStorageCreatorAndBansTest(Dir, Loopback, MakePayload, MakePayloadNamed, StartSeeder, WaitDone, Wait, VerifyFiles)),
 };
 var filter = args.FirstOrDefault();
 foreach (var test in tests.Where(t => filter == null || filter.Split('|').Any(f => t.Name.Contains(f, StringComparison.OrdinalIgnoreCase))))
@@ -195,6 +200,10 @@ async Task MagnetValidation()
     await ThrowsAsync<TorrentRejectedException>(() => d.FetchMetadataAsync("http://x", TimeSpan.FromSeconds(1)), "fetch non-magnet");
     var ok = TorrentValidator.ParseMagnet("magnet:?xt=urn:btih:" + new string('a', 40) + "&dn=Test&tr=udp%3A%2F%2Ftracker.invalid%3A1%2Fannounce");
     Check(ok.Name == "Test" && ok.AnnounceUrls.Count == 1, "valid magnet parsed");
+    var reordered = TorrentValidator.ParseMagnet("magnet:?dn=Reordered+Name&tr=udp%3A%2F%2Ftracker.invalid%3A1%2Fannounce&xt=urn:btih:" + new string('b', 40));
+    Check(reordered.Name == "Reordered Name" && reordered.AnnounceUrls.Count == 1, "reordered magnet parsed");
+    var b32 = TorrentValidator.ParseMagnet("magnet:?xt=urn:btih:YEX6DQDLXISUVHOJ6UM7GNJYBXA7OTBY&dn=Base32");
+    Check(b32.Name == "Base32", "base32 magnet parsed");
     Check(d.List().Count == 0, "nothing added");
 }
 
@@ -571,7 +580,8 @@ async Task TrackerAndPeerTelemetry()
     try
     {
         var dest = Dir("dst");
-        var client = await TorrentService.CreateAsync(Dir("clientstate"), Loopback());
+        var cState = Dir("clientstate");
+        var client = await TorrentService.CreateAsync(cState, Loopback());
         try
         {
             var job = await client.AddTorrentFileAsync(p.Torrent, dest, start: true);
@@ -589,8 +599,69 @@ async Task TrackerAndPeerTelemetry()
             Check(peers != null, "GetPeersAsync returns list");
         }
         finally { await client.DisposeAsync(); }
+
+        var clientRestored = await TorrentService.CreateAsync(cState, Loopback());
+        try
+        {
+            var restoredTrackers = clientRestored.GetTrackers(seedJob.Id);
+            Check(restoredTrackers.Any(t => t.Url == "http://127.0.0.1:65500/announce"), "Added tracker persisted across restore");
+        }
+        finally { await clientRestored.DisposeAsync(); }
     }
     finally { await seeder.DisposeAsync(); }
+}
+
+async Task ForceReannounce()
+{
+    var p = MakePayload();
+    var (seeder, _, ep) = await StartSeeder(p);
+    await using var _s = seeder;
+    using var tracker = new LoopbackTracker(ep);
+    var bytes = (await new TorrentCreator { Announce = tracker.Url }.CreateAsync(new TorrentFileSource(p.Dir))).Encode();
+    await using var client = await TorrentService.CreateAsync(Dir("reannouncestate"), Loopback());
+    var job = await client.AddTorrentFileAsync(bytes, Dir("reannouncedst"), start: true);
+
+    await Wait(() => tracker.Hits > 0, "initial tracker announce should arrive", 15);
+    int initialHits = tracker.Hits;
+
+    var res1 = await client.ReannounceAsync(job.Id, force: false);
+    Check(res1.Success, "first reannounce should succeed");
+    Check(res1.LastAnnounced.HasValue, "last announced should be populated");
+    Check(client.GetLastReannounced(job.Id) == res1.LastAnnounced, "GetLastReannounced should return recorded timestamp");
+    await Wait(() => tracker.Hits > initialHits, "tracker hits should increase after reannounce", 15);
+    int hitsAfterFirst = tracker.Hits;
+
+    var res2 = await client.ReannounceAsync(job.Id, force: false);
+    Check(!res2.Success, "immediate reannounce should be blocked by cooldown");
+    Check(res2.CooldownRemaining.HasValue && res2.CooldownRemaining.Value > TimeSpan.Zero, "cooldown remaining should be positive");
+    Check(res2.Message != null && res2.Message.Contains("Cooldown active"), "message should state cooldown active");
+    Check(tracker.Hits == hitsAfterFirst, "tracker hits should not change during cooldown");
+
+    var res3 = await client.ReannounceAsync(job.Id, force: true);
+    Check(res3.Success, "forced reannounce should bypass cooldown");
+    await Wait(() => tracker.Hits > hitsAfterFirst, "tracker hits should increase on forced reannounce", 15);
+
+    var trackers = client.GetTrackers(job.Id);
+    Check(trackers.Count > 0, "should have trackers");
+    var t = trackers.First(x => x.Url == tracker.Url);
+    Check(t.MinUpdateInterval >= TimeSpan.Zero, "MinUpdateInterval should be non-negative");
+    Check(t.TimeSinceLastAnnounce >= TimeSpan.Zero, "TimeSinceLastAnnounce should be non-negative");
+}
+
+async Task DisabledProxyIgnored()
+{
+    var p = MakePayload();
+    var (seeder, _, ep) = await StartSeeder(p);
+    await using var _s = seeder;
+    var opt = Loopback();
+    opt.PeerProxy = new ProxyOptions { Kind = ProxyKind.None, Host = "127.0.0.1", Port = FreePort() };
+    opt.TrackerProxy = new ProxyOptions { Kind = ProxyKind.None, Host = "127.0.0.1", Port = FreePort() };
+    var dst = Dir("disabledproxy-dst");
+    await using var client = await TorrentService.CreateAsync(Dir("disabledproxystate"), opt);
+    var job = await client.AddTorrentFileAsync(p.Torrent, dst, start: true);
+    Check(await client.AddPeerAsync(job.Id, ep), "AddPeerAsync accepts endpoint");
+    await WaitDone(client, job.Id);
+    VerifyFiles(p.Dir, dst, p.Name, "a.bin", "sub/b.bin", "c.bin");
 }
 
 /// <summary>Minimal HTTP tracker (loopback only) that answers every announce with one compact peer.</summary>

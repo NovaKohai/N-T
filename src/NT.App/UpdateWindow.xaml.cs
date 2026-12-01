@@ -37,52 +37,119 @@ internal sealed class DispatcherProgress : IProgress<(long Done, long Total)>
     public void Report((long Done, long Total) value) => dispatcher.BeginInvoke(handler, value);
 }
 
-/// <summary>"NeoDM x.y.z is available". Modeless; opens above the browser like the capture dialog.</summary>
+/// <summary>"N&amp;T x.y.z is available". Modeless; opens above the browser like the capture dialog.</summary>
 public partial class UpdateWindow : Window
 {
     private readonly ReleaseInfo release;
     private readonly UpdateController controller;
+    private readonly ReleaseChangeItem? heroItem;
+    private readonly List<ReleaseChangeItem> allItems;
     private CancellationTokenSource? cancel;
+
     public bool Installing { get; private set; }
+
     public UpdateWindow(ReleaseInfo release, UpdateController controller)
     {
-        this.release = release; this.controller = controller;
+        this.release = release;
+        this.controller = controller;
         InitializeComponent();
+
         HeadingText.Text = $"N&T {release.VersionText} is available (you have {controller.CurrentVersion})";
-        SubText.Text = release.Name == release.Tag || release.Name.Length == 0 ? "" : release.Name;
-        SubText.Visibility = SubText.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        foreach (var block in ReleaseNotes.Render(release.Body))
+        VersionBadge.Text = $"v{release.VersionText}";
+        HeaderSubtitle.Text = release.Name == release.Tag || release.Name.Length == 0
+            ? "Explore the latest features, performance improvements, and fixes."
+            : release.Name;
+
+        var (hero, items) = ChangelogParser.Parse(release.Body);
+        heroItem = hero;
+        allItems = items;
+
+        if (heroItem != null)
         {
-            var text = new TextBlock
-            {
-                TextWrapping = TextWrapping.Wrap,
-                FlowDirection = Ui.DirectionOf(block.Text),
-                Text = block.Kind == ReleaseNotes.Kind.Bullet ? "•  " + block.Text : block.Text
-            };
-            if (block.Kind == ReleaseNotes.Kind.Heading)
-            {
-                text.FontWeight = FontWeights.SemiBold;
-                text.FontSize = 13.5;
-                text.Margin = new Thickness(0, 10, 0, 4);
-                text.SetResourceReference(TextBlock.ForegroundProperty, "InkBrush");
-            }
-            else
-            {
-                text.Margin = new Thickness(block.Kind == ReleaseNotes.Kind.Bullet ? 4 : 0, 3, 0, 3);
-                text.LineHeight = 20;
-                text.SetResourceReference(TextBlock.ForegroundProperty, "InkBrush");
-            }
-            NotesPanel.Children.Add(text);
+            HeroCard.Visibility = Visibility.Visible;
+            HeroCard.FlowDirection = Ui.DirectionOf(heroItem.Title + " " + heroItem.Description);
+            HeroTitle.Text = heroItem.Title;
+            HeroTitle.FlowDirection = Ui.DirectionOf(heroItem.Title);
+            HeroDescription.Text = string.IsNullOrEmpty(heroItem.Description) ? heroItem.Title : heroItem.Description;
+            HeroDescription.FlowDirection = Ui.DirectionOf(HeroDescription.Text);
         }
-        if (NotesPanel.Children.Count == 0) NotesPanel.Children.Add(new TextBlock { Text = "No release notes were published. Use \"View full changelog\".", Style = (Style)FindResource("Muted"), TextWrapping = TextWrapping.Wrap });
-        ChangelogLink.NavigateUri = new Uri(UpdateChecker.ChangelogUrl); ReleaseLink.NavigateUri = new Uri(release.HtmlUrl);
+        else
+        {
+            HeroCard.Visibility = Visibility.Collapsed;
+        }
+
+        ChangesList.ItemsSource = allItems;
+
+        ConfigureFilterBar();
+
+        if (heroItem == null && allItems.Count == 0)
+        {
+            EmptyNotesText.Visibility = Visibility.Visible;
+        }
+
+        ChangelogLink.NavigateUri = new Uri(UpdateChecker.ChangelogUrl);
+        ReleaseLink.NavigateUri = new Uri(release.HtmlUrl);
+
         if (release.Installer is null || release.Checksums is null)
         {
             UpdateButton.IsEnabled = false;
-            StatusText.Text = release.Installer is null ? "This release has no installer to download. Open the release page to get it manually." : "This release has no SHA256SUMS.txt, so an automatic update is not possible. Open the release page.";
+            StatusText.Text = release.Installer is null
+                ? "This release has no installer to download. Open the release page to get it manually."
+                : "This release has no SHA256SUMS.txt, so an automatic update is not possible. Open the release page.";
         }
+
         ContentRendered += (_, _) => WindowActivation.BringToFront(this);
         Closing += (_, e) => { if (Installing) e.Cancel = true; };
+    }
+
+    private void ConfigureFilterBar()
+    {
+        int totalItems = allItems.Count + (heroItem != null ? 1 : 0);
+        int featureCount = (heroItem != null ? 1 : 0) + allItems.Count(i => i.Category == ChangeCategory.Feature);
+        int engineCount = allItems.Count(i => i.Category == ChangeCategory.Engine || i.Category == ChangeCategory.Improvement);
+        int fixesCount = allItems.Count(i => i.Category == ChangeCategory.BugFix || i.Category == ChangeCategory.Security);
+
+        var distinctCategories = allItems.Select(i => i.Category)
+            .Concat(heroItem != null ? new[] { heroItem.Category } : Enumerable.Empty<ChangeCategory>())
+            .Distinct()
+            .Count();
+
+        if (totalItems <= 4 || distinctCategories <= 1)
+        {
+            FilterBar.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            FilterBar.Visibility = Visibility.Visible;
+            FilterAll.Visibility = Visibility.Visible;
+            FilterFeatures.Visibility = featureCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+            FilterEngine.Visibility = engineCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+            FilterFixes.Visibility = fixesCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    private void Filter_Click(object sender, RoutedEventArgs e)
+    {
+        if (FilterAll.IsChecked == true)
+        {
+            ChangesList.ItemsSource = allItems;
+            if (heroItem != null) HeroCard.Visibility = Visibility.Visible;
+        }
+        else if (FilterFeatures.IsChecked == true)
+        {
+            ChangesList.ItemsSource = allItems.Where(i => i.Category == ChangeCategory.Feature).ToList();
+            if (heroItem != null) HeroCard.Visibility = Visibility.Visible;
+        }
+        else if (FilterEngine.IsChecked == true)
+        {
+            ChangesList.ItemsSource = allItems.Where(i => i.Category == ChangeCategory.Engine || i.Category == ChangeCategory.Improvement).ToList();
+            HeroCard.Visibility = Visibility.Collapsed;
+        }
+        else if (FilterFixes.IsChecked == true)
+        {
+            ChangesList.ItemsSource = allItems.Where(i => i.Category == ChangeCategory.BugFix || i.Category == ChangeCategory.Security).ToList();
+            HeroCard.Visibility = Visibility.Collapsed;
+        }
     }
 
     private void Changelog_Click(object sender, RoutedEventArgs e) => UrlOpener.Open(UpdateChecker.ChangelogUrl);
@@ -121,9 +188,15 @@ public partial class UpdateWindow : Window
         }
         catch (UpdateException ex) { StatusText.Text = ex.Message; }
         catch (OperationCanceledException) { StatusText.Text = "Update cancelled."; }
-        Installing = false; DownloadBar.Visibility = Visibility.Collapsed;
-        UpdateButton.IsEnabled = true; SkipButton.IsEnabled = true; LaterButton.Content = "Remind me _later";
+        catch (Exception) { StatusText.Text = "An unexpected error prevented the update from installing."; }
+        finally
+        {
+            Installing = false; DownloadBar.Visibility = Visibility.Collapsed;
+            UpdateButton.IsEnabled = release.Installer is not null && release.Checksums is not null;
+            SkipButton.IsEnabled = true; LaterButton.Content = "Remind me _later";
+        }
         return false;
     }
-    private async void Update_Click(object sender, RoutedEventArgs e) => await InstallAsync();
+
+    private async void Update_Click(object sender, RoutedEventArgs e) => await ErrorHandler.GuardAsync("UpdateWindow.Install", InstallAsync);
 }

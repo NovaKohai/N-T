@@ -35,6 +35,33 @@ public static class TorrentValidator
         return magnet;
     }
 
+    /// <summary>Extracts validated HTTP(S) WebSeed (&amp;ws= / &amp;as=) URIs that MonoTorrent's MagnetLink parser omits.</summary>
+    public static IReadOnlyList<Uri> ParseMagnetWebSeeds(string? uri, bool allowLoopbackForTesting = false)
+    {
+        if (string.IsNullOrWhiteSpace(uri)) return [];
+        int q = uri.IndexOf('?');
+        if (q < 0) return [];
+
+        var list = new List<Uri>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pair in uri[(q + 1)..].Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            int eq = pair.IndexOf('=');
+            if (eq <= 0) continue;
+            var k = pair[..eq];
+            if (!k.Equals("ws", StringComparison.OrdinalIgnoreCase) && !k.Equals("as", StringComparison.OrdinalIgnoreCase))
+                continue;
+            var decoded = Uri.UnescapeDataString(pair[(eq + 1)..].Replace('+', ' ')).Trim();
+            if (Uri.TryCreate(decoded, UriKind.Absolute, out var seedUri) &&
+                SsrfHttpGuard.IsAllowedRemoteUri(seedUri, allowLoopbackForTesting) &&
+                seen.Add(seedUri.AbsoluteUri))
+            {
+                list.Add(seedUri);
+            }
+        }
+        return list;
+    }
+
     public static MtTorrent LoadTorrent(ReadOnlySpan<byte> data, long maxBytes = DefaultMaxTorrentFileBytes)
     {
         if (data.Length == 0) throw new TorrentRejectedException("Torrent file is empty.");
@@ -106,8 +133,10 @@ public static class TorrentValidator
                 throw new DiskSpaceException($"Not enough disk space on {drive.Name.TrimEnd('\\')} (needed {FormatBytes(requiredBytes)}, available {FormatBytes(drive.AvailableFreeSpace)}).");
             }
         }
+        catch (DiskSpaceException) { throw; }
         catch (ArgumentException) { }
         catch (NotSupportedException) { }
+        catch (IOException) { }
     }
 
     private static string FormatBytes(double bytes)

@@ -85,6 +85,17 @@ public partial class SettingsWindow : Window
         ProxyType_Changed(this, null!);
         SeedKeep.IsChecked = !settings.TorrentStopSeedingAtRatio; SeedStop.IsChecked = settings.TorrentStopSeedingAtRatio;
         TorrentSeedRatio.Text = settings.TorrentSeedRatioLimit.ToString("0.##", CultureInfo.InvariantCulture);
+        MultiLinkClipboardGrabber.IsChecked = settings.EnableMultiLinkClipboardGrabber;
+        ArchivePasswordsBox.Text = string.Join(Environment.NewLine, settings.GetArchivePasswords());
+        UpdateDebridStatusLabel(settings);
+        TorrentMaxActiveDownloads.Text = settings.TorrentMaxActiveDownloads.ToString(CultureInfo.InvariantCulture);
+        TorrentMaxActiveSeeds.Text = settings.TorrentMaxActiveSeeds.ToString(CultureInfo.InvariantCulture);
+        TorrentDiskCacheMiB.Text = settings.TorrentDiskCacheMiB.ToString(CultureInfo.InvariantCulture);
+        TorrentMoveCompletedCheck.IsChecked = settings.TorrentMoveCompleted;
+        TorrentCompletedFolderBox.Text = settings.TorrentCompletedDirectory;
+        TorrentCompletedGrid.IsEnabled = settings.TorrentMoveCompleted;
+        TorrentBindIpBox.Text = settings.TorrentBindInterfaceIp;
+        TorrentBlocklistPathBox.Text = settings.TorrentBlocklistPath;
     }
     // ---- Appearance: every change previews app-wide at once; only Save keeps it, anything else puts the saved theme back ----
     private readonly string _savedTheme; private readonly string? _savedAccent;
@@ -288,6 +299,32 @@ public partial class SettingsWindow : Window
             updated.CompletionAction = SelectedFinish;
             updated.CheckForUpdates = CheckForUpdates.IsChecked == true;
             updated.EnableClipboardMonitoring = ClipboardMonitoring.IsChecked == true;
+            updated.EnableMultiLinkClipboardGrabber = MultiLinkClipboardGrabber.IsChecked == true;
+            updated.TorrentMaxActiveDownloads = ReadNumber(TorrentMaxActiveDownloads.Text, 0, 100, "Max active downloading torrents");
+            updated.TorrentMaxActiveSeeds = ReadNumber(TorrentMaxActiveSeeds.Text, 0, 100, "Max active seeding torrents");
+            updated.TorrentDiskCacheMiB = ReadNumber(TorrentDiskCacheMiB.Text, 0, 512, "Torrent disk cache MiB");
+            bool moveCompleted = TorrentMoveCompletedCheck.IsChecked == true;
+            string completedDir = TorrentCompletedFolderBox.Text.Trim();
+            if (moveCompleted && string.IsNullOrEmpty(completedDir))
+                throw new FormatException("Choose a destination folder for moved completed torrents, or turn the option off.");
+            if (completedDir.Length > 0)
+            {
+                if (!Path.IsPathFullyQualified(completedDir)) throw new FormatException("Completed torrent destination must be a complete folder path.");
+                completedDir = Path.GetFullPath(completedDir);
+                if (moveCompleted) Directory.CreateDirectory(completedDir);
+            }
+            updated.TorrentMoveCompleted = moveCompleted;
+            updated.TorrentCompletedDirectory = completedDir;
+            string bindIp = TorrentBindIpBox.Text.Trim();
+            if (bindIp.Length > 0 && !System.Net.IPAddress.TryParse(bindIp, out _))
+                throw new FormatException("Bind network interface IP must be empty or a valid IPv4/IPv6 address.");
+            updated.TorrentBindInterfaceIp = bindIp;
+            string blPath = TorrentBlocklistPathBox.Text.Trim();
+            if (blPath.Length > 0 && !File.Exists(blPath))
+                throw new FormatException("The specified peer IP blocklist file does not exist.");
+            updated.TorrentBlocklistPath = blPath;
+            updated.SetArchivePasswords(ArchivePasswordsBox.Text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+            SaveDebridCredentials(updated);
             updated.SkippedUpdateVersion = _skipped;
             updated.Save(_stateDirectory);
             _settings.CopyFrom(updated);
@@ -299,6 +336,103 @@ public partial class SettingsWindow : Window
         if (Application.Current is { } app) ThemeManager.Apply(app, _settings.Theme, _settings.AccentOverride);
         try { DialogResult = true; } catch (InvalidOperationException) { Close(); }
     }
+    private bool _clearDebrid;
+
+    private void UpdateDebridStatusLabel(AppSettings s)
+    {
+        var saved = s.GetDebridCredentials().Where(c => c.Enabled).Select(c => c.Provider.ToString()).ToList();
+        DebridStatusText.Text = saved.Count > 0
+            ? $"Saved DPAPI tokens: {string.Join(", ", saved)}"
+            : "No Debrid tokens stored. Encrypted locally for your Windows user.";
+    }
+
+    private async void VerifyDebrid_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string providerTag } || !Enum.TryParse<DebridProvider>(providerTag, out var provider)) return;
+        string typed = provider switch
+        {
+            DebridProvider.RealDebrid => RealDebridTokenBox.Password.Trim(),
+            DebridProvider.AllDebrid => AllDebridTokenBox.Password.Trim(),
+            DebridProvider.TorBox => TorBoxTokenBox.Password.Trim(),
+            _ => ""
+        };
+        if (string.IsNullOrEmpty(typed) && !_clearDebrid)
+        {
+            typed = _settings.GetDebridCredentials().FirstOrDefault(c => c.Provider == provider)?.ApiToken ?? "";
+        }
+        if (string.IsNullOrEmpty(typed))
+        {
+            DebridStatusText.Text = $"Enter a {provider} API token first.";
+            DebridStatusText.Foreground = (Brush)FindResource("WarningBrush");
+            return;
+        }
+        DebridStatusText.Text = $"Verifying {provider}…";
+        DebridStatusText.Foreground = (Brush)FindResource("MutedBrush");
+        var proxy = SelectedProxyKind != ProxyKind.None ? ReadProxySafe() : null;
+        var status = await DebridClient.VerifyAccountAsync(new DebridCredential(provider, typed), proxy: proxy);
+        DebridStatusText.Foreground = (Brush)FindResource(status.Ok ? "SuccessBrush" : "ErrorBrush");
+        DebridStatusText.Text = status.Ok
+            ? $"{provider}: valid ({status.Username ?? "account"}{(status.PremiumUntil.HasValue ? $", until {status.PremiumUntil.Value:yyyy-MM-dd}" : "")})"
+            : $"{provider}: {status.Error}";
+    }
+
+    private ProxyOptions? ReadProxySafe()
+    {
+        try { return ReadProxy(); }
+        catch { return null; }
+    }
+
+    private void ClearDebrid_Click(object sender, RoutedEventArgs e)
+    {
+        _clearDebrid = true;
+        RealDebridTokenBox.Clear();
+        AllDebridTokenBox.Clear();
+        TorBoxTokenBox.Clear();
+        DebridStatusText.Foreground = (Brush)FindResource("MutedBrush");
+        DebridStatusText.Text = "Saved Debrid tokens will be cleared when you click Save.";
+    }
+
+    private void SaveDebridCredentials(AppSettings updated)
+    {
+        var map = _clearDebrid
+            ? new Dictionary<DebridProvider, string>()
+            : _settings.GetDebridCredentials().ToDictionary(c => c.Provider, c => c.ApiToken);
+
+        void Apply(DebridProvider p, PasswordBox pb)
+        {
+            string val = pb.Password.Trim();
+            if (!string.IsNullOrEmpty(val)) map[p] = val;
+        }
+        Apply(DebridProvider.RealDebrid, RealDebridTokenBox);
+        Apply(DebridProvider.AllDebrid, AllDebridTokenBox);
+        Apply(DebridProvider.TorBox, TorBoxTokenBox);
+
+        updated.SetDebridCredentials(map.Select(kv => new DebridCredential(kv.Key, kv.Value, true)));
+    }
+
+    private void TorrentMoveCompleted_Changed(object sender, RoutedEventArgs e)
+    {
+        if (TorrentCompletedGrid is not null) TorrentCompletedGrid.IsEnabled = TorrentMoveCompletedCheck.IsChecked == true;
+    }
+
+    private void BrowseTorrentCompleted_Click(object sender, RoutedEventArgs e)
+    {
+        var picker = new OpenFolderDialog { Title = "Choose completed torrent destination", Multiselect = false };
+        if (Directory.Exists(TorrentCompletedFolderBox.Text)) picker.InitialDirectory = TorrentCompletedFolderBox.Text;
+        if (picker.ShowDialog(this) == true) TorrentCompletedFolderBox.Text = picker.FolderName;
+    }
+
+    private void BrowseBlocklist_Click(object sender, RoutedEventArgs e)
+    {
+        var picker = new OpenFileDialog
+        {
+            Title = "Choose peer IP blocklist file",
+            Filter = "IP Blocklists (*.p2p;*.txt;*.cidr)|*.p2p;*.txt;*.cidr|All files (*.*)|*.*",
+            CheckFileExists = true
+        };
+        if (picker.ShowDialog(this) == true) TorrentBlocklistPathBox.Text = picker.FileName;
+    }
+
     private void Cancel_Click(object sender, RoutedEventArgs e) => Close();
     private void BrowserSetup_Click(object sender, RoutedEventArgs e)
     {

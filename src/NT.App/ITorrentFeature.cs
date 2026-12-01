@@ -36,6 +36,15 @@ public interface ITorrentFeature : IDisposable
     bool KnowsTorrent(string id);
     Task SetSequentialAsync(string torrentId, bool sequential);
     bool IsSequential(string torrentId);
+    void ShowCreateTorrent();
+    void ShowRssFeeds();
+    Task ForceStartAsync(string torrentId);
+    Task RecheckAsync(string torrentId);
+    Task MoveStorageAsync(string torrentId, string newSaveDirectory);
+    Task MoveQueueAsync(string torrentId, int delta);
+    Task SetRateLimitsAsync(string torrentId, int maxDownBytesPerSecond, int maxUpBytesPerSecond);
+    Task SetSeedRatioLimitAsync(string torrentId, double maxRatio);
+    Task SetCategoryAndTagsAsync(string torrentId, string? category, IEnumerable<string>? tags);
 }
 
 /// <summary>Null object: no torrent engine attached.</summary>
@@ -52,6 +61,15 @@ public sealed class NoTorrentFeature : ITorrentFeature
     public Task ResumeAsync(DownloadRow row) => Task.CompletedTask;
     public Task SetSequentialAsync(string torrentId, bool sequential) => Task.CompletedTask;
     public bool IsSequential(string torrentId) => false;
+    public void ShowCreateTorrent() { }
+    public void ShowRssFeeds() { }
+    public Task ForceStartAsync(string torrentId) => Task.CompletedTask;
+    public Task RecheckAsync(string torrentId) => Task.CompletedTask;
+    public Task MoveStorageAsync(string torrentId, string newSaveDirectory) => Task.CompletedTask;
+    public Task MoveQueueAsync(string torrentId, int delta) => Task.CompletedTask;
+    public Task SetRateLimitsAsync(string torrentId, int maxDownBytesPerSecond, int maxUpBytesPerSecond) => Task.CompletedTask;
+    public Task SetSeedRatioLimitAsync(string torrentId, double maxRatio) => Task.CompletedTask;
+    public Task SetCategoryAndTagsAsync(string torrentId, string? category, IEnumerable<string>? tags) => Task.CompletedTask;
     public Task<(int Deleted, int Failed)> RemoveAsync(string torrentId, bool deleteFiles) => Task.FromResult((0, 0));
     public IReadOnlyList<string> CompletedIds() => Array.Empty<string>();
     public Task<(int Changed, int Skipped, int Failed)> ChangeAllAsync(bool resume) => Task.FromResult((0, 0, 0));

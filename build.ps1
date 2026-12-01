@@ -29,6 +29,9 @@ if ($manifestChanged) {
     & node tools/pack-extension.cjs
     if ($LASTEXITCODE -ne 0) { throw 'Extension packing failed' }
 }
+$ffManifestPath = Join-Path $PSScriptRoot 'extension-firefox\manifest.json'
+$ffManifestVersion = if (Test-Path -LiteralPath $ffManifestPath) { [regex]::Match([IO.File]::ReadAllText($ffManifestPath), '"version"\s*:\s*"([^"]*)"').Groups[1].Value } else { $version }
+$ffChanged = $ffManifestVersion -ne $version
 
 if (-not $SkipTests) {
     Invoke-DotNet @('run','--project','tests/NT.Tests/NT.Tests.csproj','-c','Release')
@@ -47,7 +50,7 @@ if (-not $SkipTests) {
     Invoke-DotNet @('run','--project','src/NT.NativeHost/NT.NativeHost.csproj','--','--self-test')
     & npm ci --prefix tests --ignore-scripts --no-fund --no-audit
     if ($LASTEXITCODE -ne 0) { throw 'Extension test dependencies failed' }
-    & node --test tests/extension-tests.cjs tests/extension-advanced-tests.cjs tests/extension-v130-tests.cjs tests/extension-v132-tests.cjs tests/extension-v133-tests.cjs tests/extension-v142-tests.cjs tests/extension-firefox-tests.cjs
+    & node --test tests/extension-tests.cjs tests/extension-advanced-tests.cjs tests/extension-v130-tests.cjs tests/extension-v132-tests.cjs tests/extension-v133-tests.cjs tests/extension-v142-tests.cjs tests/extension-firefox-tests.cjs tests/extension-batch-tests.cjs
     if ($LASTEXITCODE -ne 0) { throw 'Extension tests failed' }
 }
 
@@ -71,7 +74,7 @@ foreach ($c in $ytDlpCandidates) {
         break
     }
 }
-if ($manifestChanged -or -not (Test-Path -LiteralPath 'dist\NeoDM.crx')) {
+if ($manifestChanged -or $ffChanged -or -not (Test-Path -LiteralPath 'dist\NeoDM.crx') -or -not (Test-Path -LiteralPath 'dist\firefox\manifest.json')) {
     & node tools/pack-extension.cjs
     if ($LASTEXITCODE -ne 0) { throw 'Extension packing failed' }
 }

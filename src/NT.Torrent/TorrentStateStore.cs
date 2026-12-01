@@ -10,6 +10,18 @@ sealed class SavedTorrent
     public string TorrentFile { get; set; } = "";
     public int[] Priorities { get; set; } = [];
     public long[] FileDownloaded { get; set; } = [];
+    public DateTimeOffset? AddedUtc { get; set; }
+    public int QueueOrder { get; set; }
+    public bool ForceStarted { get; set; }
+    public bool PausedByQueue { get; set; }
+    public int MaxDownloadRate { get; set; }
+    public int MaxUploadRate { get; set; }
+    public long CumulativeUploaded { get; set; }
+    public long CumulativeDownloaded { get; set; }
+    public double SeedRatioLimit { get; set; }
+    public string Category { get; set; } = "";
+    public List<string> Tags { get; set; } = [];
+    public List<string> WebSeeds { get; set; } = [];
     public bool IsSequential { get; set; }
 }
 
@@ -17,6 +29,7 @@ sealed class SavedState
 {
     public int Version { get; set; } = 1;
     public List<SavedTorrent> Torrents { get; set; } = [];
+    public List<string> BannedIps { get; set; } = [];
 }
 
 /// <summary>Torrent list persisted as JSON plus a copy of each .torrent in the state directory.</summary>
